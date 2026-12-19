@@ -347,6 +347,9 @@ def other(row):
             return
         if att["type"] == "queued_command":
             return "message", pick(att, "type prompt origin commandMode isMeta runId")
+        if att["type"] == "hook_success" and not row.get("rendered"):
+            return "metadata", pick(att, "type hookName hookEvent toolUseID content stdout stderr "
+                                        "exitCode command durationMs")
         if row.get("rendered"):
             data = pick(att, "type origin taskId agentId runId")
             if "filename" in att:
@@ -525,14 +528,16 @@ def conversation(log, parent, scope, allowed, tasks, counts):
                             continue
                         payload["name"] = name
                         detached_output(log, payload, counts)
-                policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+                # A hook records a command and output, but isn't an agent invocation.
+                hook = kind == "metadata" and payload.get("type") == "hook_success"
+                policy = scope.tools if hook or kind in ("tool_call", "tool_result") else scope
                 reason = screen(data, policy, allowed, cwd, tasks)
                 if scope.all_work and reason == "credential":
                     data = mask_credentials(data)
                     data["credential_masked"] = True
                     reason = screen(data, policy, allowed, cwd, tasks)
                     if not reason:
-                        counts["masked_tool" if kind in ("tool_call", "tool_result") else "masked_message"] += 1
+                        counts["masked_tool" if hook or kind in ("tool_call", "tool_result") else "masked_message"] += 1
                 if reason:
                     counts[reason] += 1
                     continue

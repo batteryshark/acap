@@ -70,6 +70,20 @@ class Claude(unittest.TestCase):
             self.assertEqual([r.data["call_id"] for r in self.scan() if r.kind.startswith("tool")],
                              ["one", "one", "two"])
 
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_stop_hook_without_rendered_message(self):
+        hook = dict(type="hook_success", hookEvent="Stop", command="~/bin/check",
+                    stdout="checked", exitCode=0, durationMs=23)
+        row = dict(type="attachment", cwd=str(self.work), sessionId="lead", attachment=hook)
+        write(self.main, row, dict(row, attachment=dict(hook, command="cat ~/_planner/FORBIDDEN")))
+        with patch("sys.platform", "darwin"):
+            self.scope = Scope([self.work], [self.private], external_tools=True)
+            rows = self.scan()
+        self.assertEqual([(r.kind, r.data["payload"]) for r in rows if "payload" in r.data],
+                         [("metadata", hook)])
+        self.assertEqual(self.counts["location"], 1)
+        self.assertEqual(self.counts["unreadable"], 0)
+
     def test_revisions_order_and_projection(self):
         memory = self.project / "memory/MEMORY.md"
         memory.parent.mkdir()
