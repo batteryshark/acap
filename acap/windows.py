@@ -11,8 +11,15 @@ import win32file as files
 import win32security as security
 
 
-USER, _ = security.GetTokenInformation(
-    security.OpenProcessToken(win32api.GetCurrentProcess(), con.TOKEN_QUERY), security.TokenUser)
+def process_owners():
+    # An elevated token can assign its default group as the owner of files
+    # created by SQLite or the harness, even with a user-only access list.
+    token = security.OpenProcessToken(win32api.GetCurrentProcess(), con.TOKEN_QUERY)
+    user, _ = security.GetTokenInformation(token, security.TokenUser)
+    return user, security.GetTokenInformation(token, security.TokenOwner)
+
+
+USER, DEFAULT_OWNER = process_owners()
 SYSTEM = security.ConvertStringSidToSid("S-1-5-18")
 OWNER = security.OWNER_SECURITY_INFORMATION
 INHERIT = con.OBJECT_INHERIT_ACE | con.CONTAINER_INHERIT_ACE
@@ -36,7 +43,8 @@ def check_access(path, *, directory=False):
     except pywintypes.error as exc:
         raise OSError(f"cannot check permissions: {path}") from exc
     acl = sd.GetSecurityDescriptorDacl()
-    if sd.GetSecurityDescriptorOwner() != USER or acl is None:
+    owner = sd.GetSecurityDescriptorOwner()
+    if acl is None or (owner != USER and (directory or owner != DEFAULT_OWNER)):
         raise ValueError(f"expected your own private path: {path}")
     granted = False
     for i in range(acl.GetAceCount()):
@@ -128,7 +136,7 @@ def open_source(path, *, sidecar):
             raise OSError("unexpected link in source store")
         if sidecar:
             sd = security.GetSecurityInfo(handle, security.SE_FILE_OBJECT, OWNER)
-            if sd.GetSecurityDescriptorOwner() != USER:
+            if sd.GetSecurityDescriptorOwner() not in (USER, DEFAULT_OWNER):
                 raise ValueError("unsafe sidecar owner")
         return msvcrt.open_osfhandle(handle.Detach(), os.O_RDONLY | os.O_BINARY)
     except pywintypes.error as exc:
