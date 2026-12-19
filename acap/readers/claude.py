@@ -525,11 +525,12 @@ def conversation(log, parent, scope, allowed, tasks, counts):
                             continue
                         payload["name"] = name
                         detached_output(log, payload, counts)
-                reason = screen(data, scope, allowed, cwd, tasks)
+                policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+                reason = screen(data, policy, allowed, cwd, tasks)
                 if scope.all_work and reason == "credential":
                     data = mask_credentials(data)
                     data["credential_masked"] = True
-                    reason = screen(data, scope, allowed, cwd, tasks)
+                    reason = screen(data, policy, allowed, cwd, tasks)
                     if not reason:
                         counts["masked_tool" if kind in ("tool_call", "tool_result") else "masked_message"] += 1
                 if reason:

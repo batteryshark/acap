@@ -438,7 +438,9 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
                 continue
             if not (step.get("text") or step.get("output") or step.get("error") or calls or media or summary or thinking):
                 raise ValueError
-            reason = screen([data, step, summary, thinking, calls], scope, allowed, directory)
+            reason = screen([data, summary, thinking], scope, allowed, directory)
+            reason = reason or screen(step, scope.tools if kind == 132 else scope, allowed, directory)
+            reason = reason or screen(calls, scope.tools, allowed, directory)
             if scope.all_work and reason == "credential":
                 data = mask_credentials(data)
                 step = mask_credentials(step)
@@ -446,7 +448,9 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
                 thinking = mask_credentials(thinking)
                 calls = mask_credentials(calls)
                 data["credential_masked"] = True
-                reason = screen([data, step, summary, thinking, calls], scope, allowed, directory)
+                reason = screen([data, summary, thinking], scope, allowed, directory)
+                reason = reason or screen(step, scope.tools if kind == 132 else scope, allowed, directory)
+                reason = reason or screen(calls, scope.tools, allowed, directory)
                 if not reason:
                     counts["masked_tool" if (kind == 132 or calls) else "masked_message"] += 1
             if reason:

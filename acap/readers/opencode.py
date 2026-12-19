@@ -115,13 +115,14 @@ def decode_row(row, scope, allowed, counts, root, directory, *, data=None):
             raise ValueError
         masked = False
         for kind, payload in decoded:
-            reason = hold(payload, scope, allowed, directory)
+            policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+            reason = hold(payload, policy, allowed, directory)
             if scope.all_work and reason == "credential":
                 for key in ("input", "content", "metadata", "error", "text", "description", "summary"):
                     if key in payload:
                         payload[key] = mask_credentials(payload[key])
                 masked = True
-                reason = hold(payload, scope, allowed, directory)
+                reason = hold(payload, policy, allowed, directory)
             if reason:
                 counts[reason] += 1
                 return

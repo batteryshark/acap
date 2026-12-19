@@ -1,5 +1,6 @@
 """Work locations and recognizable cross-session references."""
 import base64
+from copy import copy
 import os
 from pathlib import Path
 import re
@@ -39,9 +40,11 @@ def _has_no_symlinks(path):
 
 
 class Scope:
-    def __init__(self, roots, exclude, *, all_work=False):
+    def __init__(self, roots, exclude, *, all_work=False, external_tools=False):
         if type(all_work) is not bool or (all_work and sys.platform != "linux"):
             raise ValueError("all_work must be a boolean and can only be enabled on Linux")
+        if type(external_tools) is not bool or (external_tools and sys.platform != "darwin"):
+            raise ValueError("external_tools must be a boolean and is only available on macOS")
         self.all_work = all_work
         if all_work:
             if roots is not None or exclude:
@@ -79,6 +82,14 @@ class Scope:
         else:
             self.denied_text.extend(re.compile(re.escape(str(p)) + _PATH_END) for p in self.excluded)
 
+        # Only pass this view to recorded tool payloads after admission.
+        # Keep named exclusions, alias checks and the same relay checks.
+        self.tools = self
+        self._operand = False
+        if external_tools:
+            self.tools = copy(self)
+            self.tools._operand = True
+
     def allows(self, location):
         if not isinstance(location, str) or not location or "\0" in location:
             return False
@@ -95,9 +106,9 @@ class Scope:
             if not _has_no_symlinks(path):
                 return False
         if self.projects:
-            if not path.is_relative_to(self.projects):
+            if not self._operand and not path.is_relative_to(self.projects):
                 return False
-            if self.roots and not any(path.is_relative_to(p) for p in self.roots):
+            if not self._operand and self.roots and not any(path.is_relative_to(p) for p in self.roots):
                 return False
             folded = Path(_mac_fold(str(path)))
             if _MAC_DENIED.intersection(folded.parts):
@@ -180,6 +191,11 @@ def allowed_path(value, scope, directory):
     if not isinstance(value, str):
         return False
     try:
+        # Expand only the SQLite URI prefix seen in recorded shell inputs.
+        if scope._operand and value.startswith("file:$HOME/") and value.endswith("?mode=ro"):
+            value = "file:" + str(Path.home()) + value[len("file:$HOME"):-len("?mode=ro")]
+        if scope._operand and value == "~":
+            value = str(Path.home())
         path = local_path(value)
         if value.startswith("~"):
             if not value.startswith(("~/", "~" + os.sep)):
@@ -227,7 +243,8 @@ def command_paths(command):
     for word in words:
         if not isinstance(word, str):
             continue
-        arg = word.partition("=")[2] if "=" in word else word
+        # A URI query (e.g. ?mode=ro) is not an option assignment.
+        arg = word.partition("=")[2] if "=" in word and not word.startswith("file:") else word
         if arg and "://" not in arg and ("/" in arg or os.sep in arg or previous in ("cd", "pushd")):
             yield arg
         elif arg.startswith("file:"):

@@ -1,7 +1,9 @@
 from collections import Counter
 import json
+import os
 import re
 import unittest
+from unittest.mock import patch
 
 from acap import archive
 from acap.readers import claude
@@ -40,6 +42,33 @@ class Claude(unittest.TestCase):
         rows = list(claude.read(root or self.root, self.scope, self.counts, prior or set()))
         self.assertNotIn("FORBIDDEN", repr((rows, self.counts)))
         return rows
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_external_operands_do_not_admit_sessions_or_excluded_content(self):
+        outside = self.home / "Library"
+        def command(key, text):
+            block = dict(type="tool_use", id=key, name="Bash", input={"command": text})
+            return message(self.work, [block], "assistant", uuid=key)
+
+        write(self.main, command("one", "ls ~/Library"),
+              message(self.work, [dict(type="tool_result", tool_use_id="one", content="done")],
+                      toolUseResult={"filePath": str(outside / "notes")}),
+              command("two", "sqlite3 'file:$HOME/.local/db?mode=ro'"),
+              command("link", "cat alias/FORBIDDEN"),
+              command("excluded", "cat ~/Library/_planner/FORBIDDEN"),
+              command("uri", "sqlite3 'file:$HOME/Library/%5fplanner/FORBIDDEN?mode=ro'"),
+              command("icloud", "cat '~/Library/Mobile Documents/FORBIDDEN'"),
+              command("secret", "password=FORBIDDEN"),
+              command("relay", "echo ses_unknown FORBIDDEN"))
+        write(self.workers / "agent-other.jsonl",
+              message(outside, "FORBIDDEN", agentId="other"))
+        with patch("sys.platform", "darwin"):
+            self.scope = Scope([self.work], [self.private])
+            self.assertFalse(any(r.kind.startswith("tool") for r in self.scan()))
+            self.scope = Scope([self.work], [self.private], external_tools=True)
+            self.assertFalse(self.scope.allows(str(outside)))
+            self.assertEqual([r.data["call_id"] for r in self.scan() if r.kind.startswith("tool")],
+                             ["one", "one", "two"])
 
     def test_revisions_order_and_projection(self):
         memory = self.project / "memory/MEMORY.md"

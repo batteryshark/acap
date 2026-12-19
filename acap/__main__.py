@@ -40,6 +40,7 @@ Both lists include subdirectories. Omit roots and set a nonempty exclude
 list to capture all other eligible locations in the configured stores.
 On a dedicated Linux account, all_work = true replaces both lists and
 also admits cross-project tool paths and session references.
+On macOS external_tools = true allows recorded tool paths outside the roots.
 claude-cli includes Desktop sessions in the same store.
 
 Available sources:
@@ -140,7 +141,7 @@ def run(args):
     if args.action in ("sync", "receive"):
         from .integrations import deliver
         return deliver(args.action, config, location)
-    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync", "all_work"} or "archive" not in config:
+    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync", "all_work", "external_tools"} or "archive" not in config:
         raise ValueError("use archive, roots, exclude or Linux all_work, [sources] and optional [sync]")
     directory = location(config["archive"])
     if args.action == "snapshot":
@@ -156,7 +157,9 @@ def run(args):
     if not isinstance(exclude, list) or (roots is not None and not isinstance(roots, list)):
         raise ValueError("roots and exclude must be arrays of work directories")
     scope = Scope(None if roots is None else [location(p) for p in roots],
-                  [location(p) for p in exclude], all_work=config.get("all_work", False))
+                  [location(p) for p in exclude],
+                  all_work=config.get("all_work", False),
+                  external_tools=config.get("external_tools", False))
     paths = sources(config)
     results = []
     with archive.writer(directory) as db:

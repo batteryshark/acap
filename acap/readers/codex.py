@@ -468,18 +468,20 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
                 detail["call_id"] = call
             reason = "held_tool" if call in blocked else screen(detail, scope, allowed, directory)
             for kind, payload in parts:
-                reason = reason or screen(payload, scope, allowed, directory)
+                policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+                reason = reason or screen(payload, policy, allowed, directory)
                 if kind in ("tool_call", "tool_result"):
-                    reason = reason or tool_hold(payload, scope, allowed, directory)
+                    reason = reason or tool_hold(payload, policy, allowed, directory)
             if scope.all_work and reason == "credential":
                 detail = mask_credentials(detail)
                 parts = [(kind, mask_credentials(payload)) for kind, payload in parts]
                 detail["credential_masked"] = True
                 reason = screen(detail, scope, allowed, directory)
                 for kind, payload in parts:
-                    reason = reason or screen(payload, scope, allowed, directory)
+                    policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+                    reason = reason or screen(payload, policy, allowed, directory)
                     if kind in ("tool_call", "tool_result"):
-                        reason = reason or tool_hold(payload, scope, allowed, directory)
+                        reason = reason or tool_hold(payload, policy, allowed, directory)
                 if not reason:
                     is_tool = any(kind in ("tool_call", "tool_result") for kind, _ in parts)
                     counts["masked_tool" if is_tool else "masked_message"] += 1

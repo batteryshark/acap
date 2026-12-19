@@ -30,6 +30,12 @@ it skips work paths through junctions and other reparse points. On Linux
 and Windows it checks both the observed work path and its resolved target.
 A link that's already gone may be impossible to reconstruct.
 
+On macOS, `external_tools = true` before `[sources]` permits paths outside
+the session roots in recorded tool inputs and outputs. The reader still
+checks exclusions, aliases, credentials and cross-session references.
+It never opens those operands. Session and worker locations still have to
+qualify independently under `~/Projects`. The default is off.
+
 Readers filter recognizable credentials, encrypted reasoning and opaque
 provider data. They can't reliably identify secrets in arbitrary text,
 binary attachments or encoded output. A scan with zero reported gaps
