@@ -21,15 +21,19 @@ class ScopeTests(unittest.TestCase):
         with patch("sys.platform", "darwin"):
             wide = Scope([Path("/")], [])
             narrow = Scope([self.projects / "one"], [])
+            all_except = Scope(None, [self.projects / "private"])
         removed = self.projects / "one/removed"
         self.assertTrue(narrow.allows(str(removed)))
         self.assertFalse(narrow.allows(str(self.projects / "two")))
         self.assertTrue(wide.allows(str(self.projects / "two")))
+        self.assertTrue(all_except.allows(str(self.projects / "two")))
+        self.assertFalse(all_except.allows(str(self.projects / "PRIVATE/nested")))
         for path in (self.home, self.home / "Projects-old", self.home / "Library",
                      self.home / "projects/one", self.projects / "../Library",
                      Path("/home/other/Projects/repo"), Path("Projects/one")):
             with self.subTest(path=path):
                 self.assertFalse(wide.allows(str(path)))
+                self.assertFalse(all_except.allows(str(path)))
 
     @unittest.skipIf(os.name == "nt", "POSIX paths")
     def test_mac_denials_apply_to_missing_paths_and_relay_text(self):

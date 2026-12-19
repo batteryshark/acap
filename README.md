@@ -69,7 +69,18 @@ exclude = ["~/Projects/widget/private"]
 claude-cli = "~/.claude/projects"
 ```
 
-`roots` selects sessions by where the work ran. ACap reads the agent's
+`roots` selects sessions by where the work ran. **Each root includes all
+its subfolders.** An `exclude` entry removes the whole subtree, even
+inside a selected root.
+
+To back up every eligible session in your configured stores except a few
+folders, omit `roots` and set `exclude` before `[sources]`:
+
+```toml
+exclude = ["~/Projects/private", "~/Projects/scratch"]
+```
+
+This also covers new projects without a config change. ACap reads the agent's
 own records, including messages, tool calls, failures, attachments and
 memories it can attribute to that work. It doesn't walk your project
 looking for files to back up.

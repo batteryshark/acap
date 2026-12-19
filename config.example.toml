@@ -5,6 +5,8 @@ archive = "~/.local/share/acap"
 # Select where agents worked. Use absolute paths or ~/ paths.
 # On Windows, ~/ is your user profile. For a drive path use "D:/Work/widget".
 # On macOS only work under ~/Projects is eligible.
+# Both lists include subfolders. Omit roots and keep a nonempty exclude
+# list to back up all other eligible locations in the configured stores.
 roots = ["~/Projects/widget"]
 exclude = ["~/Projects/widget/private"]
 

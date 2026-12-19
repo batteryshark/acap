@@ -40,8 +40,12 @@ def _has_no_symlinks(path):
 
 class Scope:
     def __init__(self, roots, exclude):
-        if not roots:
-            raise ValueError("set roots to at least one absolute work directory")
+        if roots is None:
+            if not exclude:
+                raise ValueError("set roots or provide a nonempty exclude list")
+            roots = ()  # Exclusion-only capture still applies platform and location checks.
+        elif not roots:
+            raise ValueError("roots cannot be empty; omit it to use exclude alone")
         self.projects = Path.home() / "Projects" if sys.platform == "darwin" else None
         self.roots = set()
         self.excluded = set()
@@ -84,7 +88,7 @@ class Scope:
         if self.projects:
             if not path.is_relative_to(self.projects):
                 return False
-            if not any(path.is_relative_to(p) for p in self.roots):
+            if self.roots and not any(path.is_relative_to(p) for p in self.roots):
                 return False
             folded = Path(_mac_fold(str(path)))
             if _MAC_DENIED.intersection(folded.parts):
@@ -99,7 +103,7 @@ class Scope:
         for observed in (path, canonical):
             if any(observed.is_relative_to(p) for p in self.excluded):
                 return False
-            if not any(observed.is_relative_to(p) for p in self.roots):
+            if self.roots and not any(observed.is_relative_to(p) for p in self.roots):
                 return False
         return True
 

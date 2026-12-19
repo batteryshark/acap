@@ -79,6 +79,32 @@ exclude = ["{self.private.as_posix()}"]
         self.assertNotIn("FORBIDDEN", run.stderr + run.stdout)
         return json.loads(run.stdout)
 
+    def test_exclude_alone_covers_other_projects_but_not_private_descendants(self):
+        other = self.home / "Projects/another/nested"
+        self.session("sibling", other, None)
+        self.session("nested", self.private / "client/child", "lead")
+        self.session("redirected", self.work / "alias/client", "lead")
+        self.message("nested", 1, "user", {"text": "FORBIDDEN"})
+        self.message("redirected", 1, "user", {"text": "FORBIDDEN"})
+        self.settings.write_text("\n".join(line for line in self.settings.read_text().splitlines()
+                                           if not line.startswith("roots =")))
+        first = self.run_cli("capture")
+        self.assertEqual(first["counts"], {"sessions": 3, "excluded_sessions": 2})
+        self.assertEqual(self.run_cli("capture")["saved"], 0)
+        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
+            self.assertEqual(set(db.execute("SELECT session_id FROM latest WHERE kind='session'")),
+                             {("lead",), ("worker",), ("sibling",)})
+            self.assertNotIn("FORBIDDEN", repr(list(db.iterdump())))
+
+    def test_missing_or_empty_scope_cannot_start_a_capture(self):
+        for scope in ("", "exclude = []", 'roots = []\nexclude = ["~/Projects/private"]'):
+            with self.subTest(scope=scope):
+                self.settings.write_text(f'archive = "{self.store.as_posix()}"\n{scope}\n')
+                result = subprocess.run([*CLI, "--config", self.settings, "capture"], capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"roots", result.stderr)
+                self.assertFalse(self.store.exists())
+
     def test_incremental_recovery(self):
         self.session("ses_FORBIDDEN", self.private, "lead")
         self.session("outside", self.work.parent / "work-other", "lead")

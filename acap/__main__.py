@@ -25,7 +25,7 @@ def command_line():
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser(
         "capture", help="save new and revised records once",
-        description="Save sessions under the configured work roots. Exit 3 means the scan "
+        description="Save eligible sessions from the configured stores. Exit 3 means the scan "
                     "finished with gaps; check counts in the JSON receipt.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Example work.toml:
@@ -36,6 +36,8 @@ def command_line():
   claude-cli = "~/.claude/projects"
 
 The first capture writes history. Exclusions do not erase previous saves.
+Both lists include subdirectories. Omit roots and set a nonempty exclude
+list to capture all other eligible locations in the configured stores.
 claude-cli includes Desktop sessions in the same store.
 
 Available sources:
@@ -147,10 +149,12 @@ def run(args):
         print(json.dumps(archive.status(directory)))
         return 0
 
-    if not isinstance(config.get("roots"), list) or not isinstance(config.get("exclude", []), list):
-        raise ValueError("set roots and exclude to arrays of work directories")
-    scope = Scope([location(p) for p in config["roots"]],
-                  [location(p) for p in config.get("exclude", [])])
+    roots = config.get("roots")
+    exclude = config.get("exclude", [])
+    if not isinstance(exclude, list) or (roots is not None and not isinstance(roots, list)):
+        raise ValueError("roots and exclude must be arrays of work directories")
+    scope = Scope(None if roots is None else [location(p) for p in roots],
+                  [location(p) for p in exclude])
     paths = sources(config)
     results = []
     with archive.writer(directory) as db:

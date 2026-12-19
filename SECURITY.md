@@ -7,7 +7,10 @@ original applications. Treat snapshots and received copies the same way.
 
 ## Choose the scope before capture
 
-Use narrow `roots` and set `exclude` before the first scan. Exclusions win.
+Use narrow `roots` and set `exclude` before the first scan. Both lists
+include subfolders. Exclusions win. **Removing `roots` while keeping a
+nonempty `exclude` list expands capture to every other eligible location**
+in the configured stores, including future projects.
 ACap checks workers independently and holds records when it recognizes
 mixed or unresolved sources. An excluded worker's text can still turn up
 in a paste that doesn't identify where it came from.

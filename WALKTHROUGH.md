@@ -47,6 +47,17 @@ antigravity-cli = "~/.gemini/antigravity-cli"
 antigravity-desktop = "~/.gemini/antigravity"
 ```
 
+Each `roots` and `exclude` entry includes its whole directory tree.
+Excluding `~/Projects/private` also excludes `~/Projects/private/client`
+but leaves `~/Projects/private-tools` eligible. Exclusions win.
+
+To include every eligible location in the configured stores, omit `roots`
+and supply a nonempty `exclude` list. This includes new projects and, on
+Windows, other local drive letters. The macOS limits below still apply.
+An explicit `roots = []` is an error, as is omitting both lists. ACap
+uses the locations in agent records and never walks these directories
+looking for sessions.
+
 Register a shared CLI/Desktop store just once. `~/.claude/projects` includes
 transcripts created by Desktop. To select Desktop through its session
 pointers instead, use `claude-desktop = "~/Library/Application Support/Claude/claude-code-sessions"`
@@ -296,7 +307,8 @@ result. The next scan saves **four** revisions. Repeat: zero.
 
 ## Where can a record get stopped?
 
-1. [`run`](acap/__main__.py) loads the TOML file. No implicit work root.
+1. [`run`](acap/__main__.py) loads the TOML file and requires either
+   selected roots or an explicit list of exclusions.
    [`private.py`](acap/private.py) checks the destination before SQLite
    opens it. On Windows, [the filesystem adapter](acap/windows.py) uses
    inheritable access controls. On Linux and macOS the CLI sets umask 077
