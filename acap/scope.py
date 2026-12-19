@@ -39,8 +39,15 @@ def _has_no_symlinks(path):
 
 
 class Scope:
-    def __init__(self, roots, exclude):
-        if roots is None:
+    def __init__(self, roots, exclude, *, all_work=False):
+        if type(all_work) is not bool or (all_work and sys.platform != "linux"):
+            raise ValueError("all_work must be a boolean and can only be enabled on Linux")
+        self.all_work = all_work
+        if all_work:
+            if roots is not None or exclude:
+                raise ValueError("choose all_work or roots/exclude, not both")
+            roots = ()
+        elif roots is None:
             if not exclude:
                 raise ValueError("set roots or provide a nonempty exclude list")
             roots = ()  # Exclusion-only capture still applies platform and location checks.
@@ -80,6 +87,8 @@ class Scope:
         path = Path(location)
         if not path.is_absolute() or ".." in path.parts:
             return False
+        if self.all_work:
+            return True
         if os.name == "nt":
             if len(path.drive) != 2 or any(":" in p or p.endswith((" ", ".")) for p in path.parts[1:]):
                 return False
@@ -113,11 +122,30 @@ SECRET = re.compile(
     r"-----BEGIN [ A-Z]*PRIVATE KEY-----|"
     r"\bbearer\s+\S+|://[^/\s:@]+:[^/\s@]+@|"
     r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,})|"
-    r"""\b[\w-]{0,64}(?:api[_-]?key|password|secret[_-]?access[_-]?key|secret|token)\b['"]?\s*[:=]\s*\S""",
+    r"""\b[\w-]{0,64}(?:api[_-]?key|password|secret[_-]?access[_-]?key|secret|token)\b['"]?\s*[:=]\s*\S[^\r\n]*""",
     re.IGNORECASE,
 )
 SECRET_FIELDS = {"authorization", "apikey", "password", "accesstoken", "refreshtoken",
                  "secret", "token", "cookie", "privatekey", "awssecretaccesskey", "clientsecret"}
+
+
+def mask_credentials(value):
+    """Assignments can contain spaces and quotes. Mask through the line end."""
+    if isinstance(value, str):
+        if "PRIVATE KEY-----" in value.upper():
+            return "[private key material withheld]"
+        return SECRET.sub("[credential masked]", value)
+    if isinstance(value, dict):
+        result = {}
+        for key, field in value.items():
+            name = key.lower().replace("_", "").replace("-", "")
+            result[key] = None if name in SECRET_FIELDS and field else mask_credentials(field)
+        return result
+    if isinstance(value, list):
+        return [mask_credentials(field) for field in value]
+    return value
+
+
 SESSION_FIELDS = {"sessionid", "childid", "parentsessionid", "childsessionid",
                   "sourcesessionid", "forksessionid"}
 PATH_FIELDS = {"cwd", "workdir", "directory", "workingdirectory", "path", "filepath",
@@ -214,15 +242,15 @@ def hold(value, scope, allowed, directory=None):
             name = key.lower().replace("_", "").replace("-", "")
             if name in SECRET_FIELDS and field:
                 return "credential"
-            if name in SESSION_FIELDS and (not isinstance(field, str) or field not in allowed):
+            if not scope.all_work and name in SESSION_FIELDS and (not isinstance(field, str) or field not in allowed):
                 return "relay"
             if name in {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature",
                         "encryptedcontent", "rawreasoning", "providerreplay", "thoughtsignature",
                         "encryptedreasoning", "rawresponse"}:
                 return "opaque"
-            if name in PATH_FIELDS and field not in (None, "") and not allowed_path(field, scope, directory):
+            if not scope.all_work and name in PATH_FIELDS and field not in (None, "") and not allowed_path(field, scope, directory):
                 return "location"
-            if name in {"cmd", "command", "commandline"}:
+            if not scope.all_work and name in {"cmd", "command", "commandline"}:
                 try:
                     if any(not allowed_path(p, scope, directory) for p in command_paths(field)):
                         return "location"
@@ -239,7 +267,7 @@ def hold(value, scope, allowed, directory=None):
     elif isinstance(value, str):
         if SECRET.search(value):
             return "credential"
-        if any(ref not in allowed for ref in SESSION_ID.findall(value)):
+        if not scope.all_work and any(ref not in allowed for ref in SESSION_ID.findall(value)):
             return "relay"
         if scope.projects:
             value = _mac_fold(value)

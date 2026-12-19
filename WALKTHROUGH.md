@@ -109,6 +109,8 @@ sessions fell outside the selected scope. Neither count contributes to
 | `legacy_history` | OpenCode V2 records can be saved alongside older message tables that ACap can't read. |
 | `unknown_memories_version` | Codex has an unfamiliar memory store. Keep the original until a reader supports it. |
 | `credential` | A record matched a credential check and was held back. |
+| `masked_tool` / `masked_message` | Linux all-work mode kept an OpenCode tool interaction or other conversation row with credential masking. |
+| `unsupported_session_inbox` | An unrecognized inbox layout or entry. Supported synthetic shell notifications have kind `queued`, slot `inbox`; the sequence is enqueue order, not delivery. |
 | `location` | A work location, tool operand, or recognized path reference failed a scope check. A session can qualify while individual calls do not. |
 | `relay` | A referenced session could not be verified in scope. This includes IDs mentioned in tool results. |
 

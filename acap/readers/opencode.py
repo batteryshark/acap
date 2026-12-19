@@ -12,7 +12,7 @@ import re
 import sqlite3
 
 from ..archive import Event
-from ..scope import hold
+from ..scope import hold, mask_credentials
 from . import opencode_events
 from .streams import native_bytes
 
@@ -99,12 +99,12 @@ def decode_row(row, scope, allowed, counts, root, directory):
             counts["credential"] += 1
             return
         metadata = data.get("metadata") or {}
-        if row["type"] == "synthetic" and metadata.get("source") in (
+        if not scope.all_work and row["type"] == "synthetic" and metadata.get("source") in (
             "subagent", "openchamber-session", "openchamber-operator-child"
         ) and not any(metadata.get(k) in allowed for k in ("childID", "sessionID", "parentSessionID")):
             counts["relay"] += 1
             return
-        if data.get("name") == "subagent":
+        if not scope.all_work and data.get("name") == "subagent":
             state = data["state"]
             if state["status"] == "completed" and not state.get("metadata", {}).get("sessionID"):
                 counts["relay"] += 1
@@ -112,8 +112,16 @@ def decode_row(row, scope, allowed, counts, root, directory):
         decoded = list(opencode_events.decode(table, row["type"], data))
         if not decoded:
             raise ValueError
-        for _, payload in decoded:
-            if reason := hold(payload, scope, allowed, directory):
+        masked = False
+        for kind, payload in decoded:
+            reason = hold(payload, scope, allowed, directory)
+            if scope.all_work and reason == "credential":
+                for key in ("input", "content", "metadata", "error", "text", "description", "summary"):
+                    if key in payload:
+                        payload[key] = mask_credentials(payload[key])
+                masked = True
+                reason = hold(payload, scope, allowed, directory)
+            if reason:
                 counts[reason] += 1
                 return
         metadata = data.get("state", {}).get("metadata", {})
@@ -123,12 +131,19 @@ def decode_row(row, scope, allowed, counts, root, directory):
             except (OSError, ValueError, TypeError, RuntimeError):
                 counts["missing_output"] += 1
             else:
-                if reason := hold(output, scope, allowed, directory):
+                reason = hold(output, scope, allowed, directory)
+                if scope.all_work and reason == "credential":
+                    output = mask_credentials(output)
+                    masked = True
+                    reason = hold(output, scope, allowed, directory)
+                if reason:
                     counts[reason] += 1
                     return
                 decoded[-1][1]["full_output"] = output
         elif metadata.get("truncated"):
             counts["truncated"] += 1
+        if masked:
+            counts["masked_tool" if row["type"] == "tool" else "masked_message"] += 1
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         counts["unreadable"] += 1
         return
@@ -136,6 +151,8 @@ def decode_row(row, scope, allowed, counts, root, directory):
     records = []
     for kind, payload in decoded:
         detail = {"type": row["type"], "created": row["time_created"], "payload": payload}
+        if masked:
+            detail["credential_masked"] = True
         if row["call_id"]:
             detail["call_id"] = row["call_id"]
         slot = "result" if kind == "tool_result" else ""
@@ -252,6 +269,35 @@ def instructions(db, sid, scope, allowed, counts):
             counts["unresolved_instruction"] += 1
 
 
+def inbox(db, sid, scope, allowed, counts):
+    """A queued shell notification is not evidence of message delivery."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(session_inbox)")}
+    if not {"id", "session_id", "type", "payload", "delivery", "wake_on_restart",
+            "enqueued_seq", "time_created"} <= columns:
+        counts["unsupported_session_inbox"] += 1
+        return
+    for row in db.execute("""
+        SELECT id,type,payload,delivery,wake_on_restart,enqueued_seq,time_created
+        FROM session_inbox WHERE session_id=? ORDER BY enqueued_seq,id
+    """, (sid,)):
+        item = dict(row)
+        try:
+            payload = item["payload"] = json.loads(item["payload"])
+            if (item["type"] != "synthetic" or not isinstance(payload, dict)
+                    or payload.keys() - {"text", "description", "metadata"}
+                    or not isinstance(payload.get("text"), str)
+                    or payload["metadata"]["source"] != "shell"
+                    or not isinstance(item["id"], str) or not isinstance(item["enqueued_seq"], int)):
+                raise ValueError
+            if reason := hold(item, scope, allowed):
+                counts[reason] += 1
+                continue
+        except (ValueError, TypeError, KeyError, RecursionError):
+            counts["unsupported_session_inbox"] += 1
+            continue
+        yield Event(sid, item["id"], -1, "queued", item["enqueued_seq"], item, "inbox")
+
+
 def read(path, scope, counts, prior):
     # mode=ro rather than immutable: committed source rows can still be in the WAL.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -338,8 +384,9 @@ def read(path, scope, counts, prior):
                             WHERE r.blob_id=b.id AND r.session_id=b.session_id)""" if "blob_ref_v2" in tables else ""
                 if db.execute(f"SELECT 1 FROM blob_v2 b WHERE session_id=? {linked} LIMIT 1", (sid,)).fetchone():
                     counts["unlinked_blob"] += 1
-            for table in ("session_inbox", "artifact"):
-                if table in tables and db.execute(
-                    f"SELECT 1 FROM {table} WHERE session_id=? LIMIT 1", (sid,)
-                ).fetchone():
-                    counts["unsupported_" + table] += 1
+            if "session_inbox" in tables:
+                yield from inbox(db, sid, scope, allowed, counts)
+            if "artifact" in tables and db.execute(
+                "SELECT 1 FROM artifact WHERE session_id=? LIMIT 1", (sid,)
+            ).fetchone():
+                counts["unsupported_artifact"] += 1

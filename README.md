@@ -85,6 +85,11 @@ own records, including messages, tool calls, failures, attachments and
 memories it can attribute to that work. It doesn't walk your project
 looking for files to back up.
 
+On a dedicated Linux account where every project is work, set `all_work = true`
+before `[sources]` instead of `roots` and `exclude`. This also keeps recorded
+tool paths and session references outside the current project. See
+[what gets masked](SECURITY.md#choose-the-scope-before-capture).
+
 Start with one project. `claude-cli` includes Desktop sessions saved in
 the same store. On macOS, work must be under `~/Projects`. **The first
 capture writes history.** Check your [exclusions](SECURITY.md#choose-the-scope-before-capture)

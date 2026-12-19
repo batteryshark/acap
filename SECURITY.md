@@ -15,6 +15,15 @@ ACap checks workers independently and holds records when it recognizes
 mixed or unresolved sources. An excluded worker's text can still turn up
 in a paste that doesn't identify where it came from.
 
+Linux `all_work = true` opts into all work in the configured stores.
+It removes path and incidental session-reference restrictions, including
+on recorded tool commands and results. The OpenCode reader still skips
+`openchamber_secret` and opaque provider replay. It masks recognizable
+credential fields and text in conversation records and checks again before
+writing. An assignment can mask the rest of a line. A masked tool marks
+both records `credential_masked`; counts use `masked_tool` per interaction
+and `masked_message` per other affected row. Treat this archive as sensitive.
+
 On macOS, ACap restricts work to `~/Projects`, rejects symlinked work paths
 and excludes `_planner`, iCloud Drive and Mobile Documents trees. On Windows
 it skips work paths through junctions and other reparse points. On Linux

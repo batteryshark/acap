@@ -105,6 +105,52 @@ exclude = ["{self.private.as_posix()}"]
                 self.assertIn(b"roots", result.stderr)
                 self.assertFalse(self.store.exists())
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux desktop policy")
+    def test_all_work_keeps_cross_project_calls_and_masks_credentials(self):
+        self.settings.write_text(self.settings.read_text().split("roots =")[0]+"all_work = true\n")
+        self.session("maintenance", self.home, None)
+        self.message("maintenance", 1, "synthetic",
+                     {"text": 'job started\n"password": "FORBIDDEN with spaces"\nfinished',
+                      "metadata": {"source": "shell"}})
+        self.tool["state"]["input"] = {"command": "cat /etc/os-release", "token": "FORBIDDEN"}
+        self.tool["state"]["content"][0]["text"] = "ses_unrelated\npassword=FORBIDDEN\nDone"
+        self.db.execute("UPDATE session_part SET data=?", (json.dumps(self.tool),))
+        for i,name in enumerate(("openchamber_secret", "read"), 1):
+            other = dict(self.tool, id=f"call_{i+1}", name=name)
+            other["state"] = dict(self.tool["state"], input={"path": "FORBIDDEN"})
+            if name == "read":
+                other["state"]["metadata"] = {"encrypted_content":"FORBIDDEN"}
+            self.db.execute("INSERT INTO session_part VALUES('worker2','worker',?,'tool',?,?,3)",
+                            (i,other["id"],json.dumps(other)))
+        result = self.run_cli("capture", status=3)
+        self.assertEqual(result["counts"], {"sessions": 3, "masked_tool": 1, "masked_message": 1,
+                                            "credential": 1, "opaque": 1})
+        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
+            rows = list(db.execute("SELECT data FROM latest WHERE kind LIKE 'tool_%'"))
+            self.assertEqual(len(rows), 2)
+            self.assertIn("/etc/os-release", repr(rows))
+            self.assertIn("ses_unrelated", repr(rows))
+            self.assertIn("Done", repr(rows))
+            stored = repr(list(db.iterdump()))
+            self.assertIn("finished", stored)
+            self.assertIn("credential_masked", stored)
+            self.assertNotIn("ORBIDDEN", stored)
+            self.assertNotIn("with spaces", stored)
+        self.assertEqual(self.run_cli("capture", status=3)["saved"], 0)
+
+    def test_queued_shell_event_is_not_a_delivered_message(self):
+        self.db.execute("""CREATE TABLE session_inbox(id,session_id,type,payload,delivery,
+                           wake_on_restart,enqueued_seq,time_created)""")
+        for seq, source in enumerate(("shell", "unknown"), 1):
+            body = {"text": "done" if seq == 1 else "FORBIDDEN", "metadata": {"source": source}}
+            self.db.execute("""INSERT INTO session_inbox VALUES(
+                ?,'worker','synthetic',?,'steer',0,?,3)""", (str(seq), json.dumps(body), seq))
+        self.assertEqual(self.run_cli("capture", status=3)["counts"]["unsupported_session_inbox"], 1)
+        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
+            self.assertEqual(db.execute("""SELECT kind,slot,seq FROM latest WHERE item_id='1'""")
+                             .fetchall(), [("queued", "inbox", 1)])
+            self.assertNotIn("FORBIDDEN", repr(list(db.iterdump())))
+
     def test_incremental_recovery(self):
         self.session("ses_FORBIDDEN", self.private, "lead")
         self.session("outside", self.work.parent / "work-other", "lead")

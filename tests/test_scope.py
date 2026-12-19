@@ -10,6 +10,13 @@ from tests import alias
 
 
 class ScopeTests(unittest.TestCase):
+    def test_all_work_cannot_silently_override_a_policy(self):
+        for roots, excluded in (([self.projects], []), (None, [self.projects])):
+            with self.assertRaises(ValueError):
+                Scope(roots, excluded, all_work=True)
+        with patch("sys.platform", "darwin"), self.assertRaises(ValueError):
+            Scope(None, [], all_work=True)
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.projects = self.home / "Projects"
