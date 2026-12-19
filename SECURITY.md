@@ -53,7 +53,7 @@ administrators or protect a disk someone can read offline.
 
 ## Optional network delivery
 
-Only `receive` listens for connections. `send` transfers **all saved
+Only `receive` listens for connections. `sync` transfers **all saved
 revisions** the receiver lacks, including records excluded since capture.
 The receiver trusts authorized senders to supply their own history.
 Use a distinct token and stable peer name for each sender. To revoke a

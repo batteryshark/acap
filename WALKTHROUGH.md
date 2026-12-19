@@ -115,12 +115,12 @@ scan started but hasn't completed. Fix the cause and run `capture` again.
 
 ## Incremental delivery
 
-`capture` and `run` only save locally. `send` delivers the full saved history
-on first use, including older revisions, then only pending commits. Schedule
-it separately. A failed send leaves capture free to continue.
+`capture` and `run` only save locally. `sync` copies the full saved history
+to the receiver on first use, including older revisions, then only pending
+commits. Sync is one way. Schedule it separately from capture.
 
 These examples use `127.0.0.1` so you can try both ends on one machine.
-For two machines, replace `listen` and `[send].host` with the receiver's
+For two machines, replace `listen` and `[sync].host` with the receiver's
 Tailscale IPv4 address. Set `[receive.peers.mac].host` to the sender's.
 HTTP relies on Tailscale for encrypted transport and peer routing.
 Read the [network assumptions](SECURITY.md#optional-network-delivery).
@@ -167,16 +167,16 @@ the incoming address and token. A sender cannot specify an origin or path.
 On the Mac, add this to the capture config:
 
 ```toml
-[send]
+[sync]
 host = "127.0.0.1"
 port = 8767
 token_file = "~/.config/acap/keys/mac"
 ```
 
 After `bin/acap --config work.toml capture`, run
-`bin/acap --config work.toml send`. Exit 0 confirms durable
+`bin/acap --config work.toml sync`. Exit 0 confirms durable
 receipt through the printed `commit` and `revision`. `commits_sent = 0`
-means the desktop already had everything through the start of this send.
+means the desktop already had everything through the start of this sync.
 An unchanged capture can send two commits (start and finish) with zero
 new revisions. Check the scan counts separately for gaps.
 
@@ -188,7 +188,7 @@ the receiver.
 
 ### Retry and restore
 
-`send` reads the [receiver's](acap/integrations/receiver.py) last commit
+`sync` reads the [receiver's](acap/integrations/receiver.py) last commit
 and checks its revision number and digest against the local archive. It
 streams one commit per POST. The receiver verifies the row sequence, scan
 progress and digest before committing. A lost reply is safe to retry.

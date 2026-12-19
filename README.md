@@ -144,7 +144,9 @@ snapshot somewhere you trust.
 
 ## Working across machines?
 
-`acap send` and `acap receive` can keep a second copy over Tailscale.
+Run `acap receive` on the machine that holds your backups. After each
+capture, run `acap sync` on the source machine to copy saved changes
+one way over Tailscale.
 Each machine keeps its own history, even when two agents use the same
 session ID. Local capture works while the receiver is offline. See
 [incremental delivery](WALKTHROUGH.md#incremental-delivery) for setup,

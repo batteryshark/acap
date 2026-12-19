@@ -214,12 +214,12 @@ class Delivery(unittest.TestCase):
         token = self.root / "keys/token"
         private.directory(token.parent)
         token.write_text(self.token + "\n")
-        config = self.root / "send.toml"
-        config.write_text(f'archive="{self.mac.as_posix()}"\n[send]\nhost="127.0.0.1"\n'
+        config = self.root / "work.toml"
+        config.write_text(f'archive="{self.mac.as_posix()}"\n[sync]\nhost="127.0.0.1"\n'
                           f'port={self.endpoint[1]}\ntoken_file="{token.as_posix()}"\n')
 
         def run(status):
-            result = subprocess.run([*CLI, "--config", config, "send"], capture_output=True, text=True)
+            result = subprocess.run([*CLI, "--config", config, "sync"], capture_output=True, text=True)
             self.assertEqual(result.returncode, status, result.stderr)
             self.assertNotIn(self.token, result.stdout + result.stderr)
             return result
@@ -233,6 +233,7 @@ class Delivery(unittest.TestCase):
         self.assertFalse(list(self.inbox.iterdir()))
         token.write_text(self.token)
         self.assertEqual(json.loads(run(0).stdout)["revisions_sent"], 2)
+        self.assertEqual(json.loads(run(0).stdout)["commits_sent"], 0)
         self.server.shutdown()
         self.server.server_close()
         self.capture("B")

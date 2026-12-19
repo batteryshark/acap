@@ -30,7 +30,7 @@ def request(endpoint, path, token, body=None, size=None, digest=None):
         if response.status == 409:
             raise ValueError("archive histories disagree; compare snapshots before retrying")
         if response.status != 200:
-            raise ValueError(f"delivery failed (HTTP {response.status}); check receiver and retry send")
+            raise ValueError(f"delivery failed (HTTP {response.status}); check receiver and retry acap sync")
         result = json.loads(response.read(4096))
         if (not isinstance(result, dict) or type(result.get("commit")) is not int
                 or type(result.get("revision")) is not int):
@@ -43,10 +43,10 @@ def send(directory, endpoint, token):
     with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         if archive.check_format(db) != 2:
-            raise ValueError("run capture once to upgrade this archive before sending")
+            raise ValueError("run capture once to upgrade this archive before syncing")
         archive_id, origin = db.execute("SELECT id,origin FROM identity").fetchone()
         if origin is not None:
-            raise ValueError("send from the original machine, not a received archive")
+            raise ValueError("run acap sync on the original machine, not a received archive")
         stop, last, digest = history.head(db, archive_id)
         if not stop:
             raise ValueError("empty archive; run capture first")
@@ -71,7 +71,7 @@ def send(directory, endpoint, token):
             body = history.lines(db, header, after, through)
             remote = request(endpoint, path, token, body, size, expected)
             if remote != {"commit": position, "revision": through, "digest": expected}:
-                raise ValueError("unexpected delivery receipt; check receiver and retry send")
+                raise ValueError("unexpected delivery receipt; check receiver and retry acap sync")
             after = through
         return {"archive_id": archive_id, "commits_sent": stop - start, "revisions_sent": sent,
                 "commit": stop, "revision": last, "digest": digest}

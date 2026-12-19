@@ -165,4 +165,4 @@ class Receiver(ThreadingHTTPServer):
         return any(host == client_address[0] for host, _ in self.peers.values())
 
     def handle_error(self, request, client_address):
-        print("acap: delivery interrupted; retry send to resume", file=sys.stderr, flush=True)
+        print("acap: delivery interrupted; run acap sync on the sender to resume", file=sys.stderr, flush=True)

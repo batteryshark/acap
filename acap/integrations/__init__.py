@@ -10,9 +10,9 @@ def deliver(action, config, location):
     settings = config.get(action)
     if not isinstance(settings, dict):
         raise ValueError(f"add [{action}] to the config; see acap {action} --help")
-    if action == "send":
+    if action == "sync":
         if settings.keys() != {"host", "port", "token_file"} or "archive" not in config:
-            raise ValueError("set archive and [send] host, port and token_file")
+            raise ValueError("set archive and [sync] host, port and token_file")
         endpoint = address(settings["host"], settings["port"])
         token = private.token(location(settings["token_file"]))
         result = send(location(config["archive"]), endpoint, token)

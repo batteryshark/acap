@@ -52,19 +52,19 @@ Available sources:
                                epilog="Example: acap snapshot ~/backups/acap-today")
     snap.add_argument("directory", type=Path, help="fresh private destination")
     commands.add_parser(
-        "send", help="send pending commits once, without running capture",
-        description="Run capture first. Send the saved archive over Tailscale. Exit 0 confirms "
-                    "durable receipt through the printed commit. Retry to resume; commits_sent=0 "
-                    "means the receiver is current.",
+        "sync", help="copy saved changes to the receiver (one way)",
+        description="Run capture first. Sync copies saved changes to the receiver over Tailscale. "
+                    "It doesn't scan local history or pull remote changes. Run it again to resume. "
+                    "commits_sent=0 means the receiver is current.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Add to the capture config (use the receiver's Tailscale IPv4 for remote delivery):
-  [send]
+  [sync]
   host = "127.0.0.1"
   port = 8767
   token_file = "~/.config/acap/keys/mac"
 
 Use the same private token as the desktop (see acap receive --help).
-Example: acap --config work.toml send""")
+Example: acap --config work.toml sync""")
     commands.add_parser(
         "receive", help="accept archives from configured peers in the foreground",
         description="Listen on the desktop's Tailscale IPv4. Give each sender a stable name, "
@@ -133,13 +133,13 @@ def run(args):
         with args.config.open("rb") as file:
             config = tomllib.load(file)
     except FileNotFoundError:
-        example = args.action if args.action in ("send", "receive") else "capture"
+        example = args.action if args.action in ("sync", "receive") else "capture"
         raise ValueError(f"config not found: {args.config}; see acap {example} --help for an example") from None
-    if args.action in ("send", "receive"):
+    if args.action in ("sync", "receive"):
         from .integrations import deliver
         return deliver(args.action, config, location)
-    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "send"} or "archive" not in config:
-        raise ValueError("use archive, roots, optional exclude, [sources] and [send] in the config")
+    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync"} or "archive" not in config:
+        raise ValueError("use archive, roots or exclude, [sources] and optional [sync] in the config")
     directory = location(config["archive"])
     if args.action == "snapshot":
         result = archive.snapshot(directory, args.directory.expanduser().absolute())
@@ -187,7 +187,7 @@ def main():
         print(f"acap: {code}; check the archive and free space, then retry",
               file=sys.stderr)
     except (OSError, HTTPException) as exc:
-        if args.action in ("send", "receive"):
+        if args.action in ("sync", "receive"):
             print(f"acap: {type(exc).__name__}; check private files and receiver address, then retry",
                   file=sys.stderr)
             return 1
