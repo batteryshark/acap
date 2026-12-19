@@ -89,10 +89,11 @@ def tool_output(root, name):
     return native_bytes(path).decode()
 
 
-def decode_row(row, scope, allowed, counts, root, directory):
+def decode_row(row, scope, allowed, counts, root, directory, *, data=None):
     table = row["origin"]
     try:
-        data = json.loads(row["data"])
+        if data is None:
+            data = json.loads(row["data"])
         if not isinstance(data, dict):
             raise ValueError
         if data.get("name") == "openchamber_secret":
@@ -200,6 +201,24 @@ def attachments(db, root, message, tables, mixed, counts):
             yield digest, mime, body
 
 
+def inline_parts(message, content):
+    # Mac 2026-12-19: builds 2.0.23–2.2.5 stored ordered parts in the
+    # assistant row. Provider replay was called state (text) or providerState.
+    for ordinal, part in enumerate(content):
+        if not isinstance(part, dict):
+            yield None, None
+            continue
+        part = part.copy()
+        kind = part.get("type")
+        if kind in ("reasoning", "text") and "state" in part and "native" not in part:
+            part["native"] = part.pop("state")
+        if kind == "tool":
+            part.pop("providerState", None)
+        row = dict(message, origin="session_part", type=kind, ordinal=ordinal,
+                   call_id=part.get("id") if kind == "tool" else None)
+        yield row, part
+
+
 def conversation(db, sid, scope, allowed, counts, root, tables):
     # Parts can change with no change to the session or message timestamp.
     messages = db.execute("""
@@ -212,18 +231,40 @@ def conversation(db, sid, scope, allowed, counts, root, tables):
         if message["type"] == "location-switched":
             # Already validated under the same SQLite read transaction.
             directory = json.loads(message["data"])["location"]["directory"]
+        data = None
+        inline = []
+        if message["type"] == "assistant":
+            try:
+                data = json.loads(message["data"])
+            except (ValueError, TypeError, RecursionError):
+                counts["unreadable"] += 1
+                continue
+            if isinstance(data, dict):
+                data.pop("providerState", None)
+                if isinstance(data.get("content"), list) and data["content"]:
+                    inline = data["content"]
+                    data["content"] = []
         # Parts inherit their message's provenance, including a denied relay.
-        header = decode_row(message, scope, allowed, counts, root, directory)
+        header = decode_row(message, scope, allowed, counts, root, directory, data=data)
         if not header:
             continue
-        yield from header
-        mixed = False
-        for part in db.execute("""
+        rows = db.execute("""
             SELECT 'session_part' AS origin, session_id, message_id AS id,
                    ? AS seq, ordinal, type, call_id, time_created, data
             FROM session_part WHERE session_id=? AND message_id=? ORDER BY ordinal
-        """, (message["seq"], sid, message["id"])):
-            records = decode_row(part, scope, allowed, counts, root, directory)
+        """, (message["seq"], sid, message["id"]))
+        if inline and rows.fetchone() is not None:
+            counts["ambiguous_parts"] += 1
+            continue
+        yield from header
+        mixed = False
+        parts = inline_parts(message, inline) if inline else ((row, None) for row in rows)
+        for part, content in parts:
+            if part is None:
+                counts["unreadable"] += 1
+                mixed = True
+                continue
+            records = decode_row(part, scope, allowed, counts, root, directory, data=content)
             if records:
                 yield from records
             else:
