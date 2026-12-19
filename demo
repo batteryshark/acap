@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Every source, archive and restored copy lives in a disposable test directory."""
+import os
+from pathlib import Path
+import sys
+import unittest
+
+os.chdir(Path(__file__).resolve().parent)
+os.environ["ACAP_DEMO"] = "1"
+sys.dont_write_bytecode = True
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+print("ACap | Disposable histories, local SQLite archives, loopback delivery")
+unittest.main(module=None, argv=["demo", "-q",
+    "tests.test_sources.Combined",
+    "tests.test_codex.Codex.test_future_store_and_rollout_do_not_look_absent",
+    "tests.test_claude.Claude.test_workflows_nested_workers_and_later_move",
+    "tests.test_codex.Codex.test_projects_stage_one_memories_and_state_links",
+    "tests.test_antigravity.Antigravity.test_database_only_error",
+    "tests.test_private.PrivateTests.test_live_sqlite_sidecars",
+    "tests.test_private.PrivateTests.test_rejects_unsafe_files_without_repair",
+    "tests.test_capture.Capture.test_unavailable_source_does_not_block_another",
+    "tests.test_capture.Capture.test_incremental_recovery",
+    "tests.test_capture.Capture.test_failed_worker_tool_is_queryable",
+    "tests.test_capture.Capture.test_relay_secret_and_bad_row_stay_local",
+    "tests.test_archive.Recovery",
+    "tests.test_delivery.Delivery.test_divergent_restore_and_receiver_rollback",
+    "tests.test_delivery.Delivery.test_lost_ack_retry_and_consumer_replay",
+])

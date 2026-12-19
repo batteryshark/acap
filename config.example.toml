@@ -1,0 +1,25 @@
+# Save as ~/.config/acap/config.toml or use acap --config work.toml capture.
+# Choose a private local directory outside your checkout. ACap creates it.
+archive = "~/.local/share/acap"
+
+# Select where agents worked. Use absolute paths or ~/ paths.
+# On Windows, ~/ is your user profile. For a drive path use "D:/Work/widget".
+# On macOS only work under ~/Projects is eligible.
+roots = ["~/Projects/widget"]
+exclude = ["~/Projects/widget/private"]
+
+# Keep only the stores you have. Register a shared CLI/Desktop store once.
+# claude-cli includes Desktop sessions saved in the same projects directory.
+[sources]
+claude-cli = "~/.claude/projects"
+# opencode = "~/.local/share/opencode/opencode.db"
+# codex-cli = "~/.codex"
+# antigravity-cli = "~/.gemini/antigravity-cli"
+# antigravity-desktop = "~/.gemini/antigravity"
+
+# To select Claude Desktop through its pointers instead of scanning all
+# Claude Code projects, replace claude-cli with this macOS example:
+# claude-desktop = "~/Library/Application Support/Claude/claude-code-sessions"
+
+# Only for a separate Codex home containing sessions/ or archived_sessions/:
+# codex-desktop = "/absolute/path/to/separate/codex-home"

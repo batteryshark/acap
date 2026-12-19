@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 406 158" width="1218" height="474" role="img" aria-labelledby="title">
+  <title id="title">ACap</title>
+  <defs>
+    <path id="A" fill-rule="evenodd" d="M0 100V80H9L35 0H73L100 80H109V100H60V80H69L67 72H38L35 80H45V100ZM44 52H62L53 20Z"/>
+    <path id="Cap" fill-rule="evenodd" d="
+      M201 33L173 42C171 31 165 25 156 25C142 25 136 36 136 50C136 66 143 76 156 76C166 76 172 70 175 58L202 66C197 89 180 103 155 103C124 103 106 82 106 51C106 19 126 -3 157 -3C181 -3 196 11 201 33Z
+      M254 24H281V100H254V92C249 99 242 102 232 102C214 102 202 86 202 62C202 39 216 22 234 22C243 22 250 26 254 32Z
+      M255 62C255 52 250 46 242 46C234 46 229 52 229 62C229 72 234 78 242 78C250 78 255 72 255 62Z
+      M290 24H317V32C322 26 329 22 339 22C358 22 370 39 370 62C370 86 357 102 339 102C329 102 322 99 317 93V127H290Z
+      M316 62C316 72 321 78 329 78C337 78 342 72 342 62C342 52 337 46 329 46C321 46 316 52 316 62Z"/>
+    <g id="name">
+      <use xlink:href="#A"/>
+      <use xlink:href="#Cap"/>
+    </g>
+  </defs>
+  <g transform="translate(29 13) skewX(-10)" stroke-linejoin="round">
+    <g transform="translate(1 8)">
+      <use xlink:href="#name" stroke="#fff3d8" stroke-width="18"/>
+      <use xlink:href="#name" stroke="#100f0d" stroke-width="13"/>
+      <use xlink:href="#name" stroke="#ffcb32" stroke-width="6" fill="#ffcb32"/>
+    </g>
+    <use xlink:href="#name" stroke="#100f0d" stroke-width="12"/>
+    <use xlink:href="#name" stroke="#fff3d8" stroke-width="6" fill="#fff3d8"/>
+    <path fill="#fff3d8" d="M37 56L53 8L70 56ZM225 62a17 20 0 1 0 34 0a17 20 0 1 0 -34 0M312 62a17 20 0 1 0 34 0a17 20 0 1 0 -34 0"/>
+    <use xlink:href="#A" fill="#ef251c"/>
+    <use xlink:href="#Cap" fill="#073949"/>
+  </g>
+</svg>

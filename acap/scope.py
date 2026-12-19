@@ -1,0 +1,228 @@
+"""Work locations and recognizable cross-session references."""
+import base64
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import sys
+import unicodedata
+from urllib.parse import unquote, urlsplit
+
+
+_MAC_DENIED = {"_planner", "icloud drive", "iclouddrive", "mobile documents",
+               "com~apple~clouddocs"}
+_PATH_END = r"""(?=$|[/\s'"`):,;])"""
+
+
+def _mac_fold(value):
+    # Widen denials only. A case-sensitive volume can have two distinct roots.
+    return unicodedata.normalize("NFKC", value).casefold()
+
+
+def _has_no_symlinks(path):
+    # Resolving only the final target misses links passing through a denied
+    # tree and back out. A missing historical suffix is still admissible.
+    prefix = Path(path.anchor)
+    try:
+        for name in path.parts[1:]:
+            prefix /= name
+            info = prefix.lstat()
+            if stat.S_ISLNK(info.st_mode) or (os.name == "nt" and
+                                              info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return False
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+class Scope:
+    def __init__(self, roots, exclude):
+        if not roots:
+            raise ValueError("set roots to at least one absolute work directory")
+        self.projects = Path.home() / "Projects" if sys.platform == "darwin" else None
+        self.roots = set()
+        self.excluded = set()
+        for paths, target in ((roots, self.roots), (exclude, self.excluded)):
+            for path in paths:
+                if not path.is_absolute() or ".." in path.parts:
+                    raise ValueError("use absolute work directories without '..'")
+                target.add(path)
+                if not self.projects or target is self.excluded:
+                    target.add(path.resolve())
+        self.denied_text = []
+        if self.projects:
+            self.excluded = {Path(_mac_fold(str(p))) for p in self.excluded}
+            home = Path(_mac_fold(str(self.projects.parent)))
+            for p in self.excluded:
+                if p.is_relative_to(home):
+                    alias = Path("~") / p.relative_to(home)
+                    self.denied_text.append(re.compile(re.escape(str(alias)) + _PATH_END))
+            folders = "|".join(map(re.escape, sorted(_MAC_DENIED)))
+            self.denied_text.append(re.compile(rf"""(?:^|[/\s'"`=:])(?:{folders})""" + _PATH_END))
+        if os.name == "nt":
+            self.denied_text.extend(re.compile(re.escape(p.as_posix()) + _PATH_END, re.I)
+                                    for p in self.excluded)
+        else:
+            self.denied_text.extend(re.compile(re.escape(str(p)) + _PATH_END) for p in self.excluded)
+
+    def allows(self, location):
+        if not isinstance(location, str) or not location or "\0" in location:
+            return False
+        if os.name == "nt":
+            location = location.removeprefix("\\\\?\\")
+        path = Path(location)
+        if not path.is_absolute() or ".." in path.parts:
+            return False
+        if os.name == "nt":
+            if len(path.drive) != 2 or any(":" in p or p.endswith((" ", ".")) for p in path.parts[1:]):
+                return False
+            if not _has_no_symlinks(path):
+                return False
+        if self.projects:
+            if not path.is_relative_to(self.projects):
+                return False
+            if not any(path.is_relative_to(p) for p in self.roots):
+                return False
+            folded = Path(_mac_fold(str(path)))
+            if _MAC_DENIED.intersection(folded.parts):
+                return False
+            if any(folded.is_relative_to(p) for p in self.excluded):
+                return False
+            return _has_no_symlinks(path)
+        try:
+            canonical = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        for observed in (path, canonical):
+            if any(observed.is_relative_to(p) for p in self.excluded):
+                return False
+            if not any(observed.is_relative_to(p) for p in self.roots):
+                return False
+        return True
+
+
+SESSION_ID = re.compile(r"\bses_[A-Za-z0-9_-]+")
+SECRET = re.compile(
+    r"-----BEGIN [ A-Z]*PRIVATE KEY-----|"
+    r"\bbearer\s+\S+|://[^/\s:@]+:[^/\s@]+@|"
+    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,})|"
+    r"""\b[\w-]{0,64}(?:api[_-]?key|password|secret[_-]?access[_-]?key|secret|token)\b['"]?\s*[:=]\s*\S""",
+    re.IGNORECASE,
+)
+SECRET_FIELDS = {"authorization", "apikey", "password", "accesstoken", "refreshtoken",
+                 "secret", "token", "cookie", "privatekey", "awssecretaccesskey", "clientsecret"}
+SESSION_FIELDS = {"sessionid", "childid", "parentsessionid", "childsessionid",
+                  "sourcesessionid", "forksessionid"}
+PATH_FIELDS = {"cwd", "workdir", "directory", "workingdirectory", "path", "filepath",
+               "absolutepath", "targetfile", "searchpath", "directorypath"}
+
+
+def local_path(value):
+    if not value.startswith("file:"):
+        return Path(value)
+    uri = urlsplit(value)
+    if uri.netloc or not uri.path.startswith("/") or uri.query or uri.fragment:
+        raise ValueError("not a local file")
+    path = unquote(uri.path, errors="strict")
+    if os.name == "nt":
+        if not re.match(r"^/[A-Za-z]:/", path):
+            raise ValueError("expected a local drive URI")
+        path = path[1:]
+    return Path(path)
+
+
+def allowed_path(value, scope, directory):
+    if not isinstance(value, str):
+        return False
+    try:
+        path = local_path(value)
+        if value.startswith("~"):
+            if not value.startswith(("~/", "~" + os.sep)):
+                return False
+            path = Path.home() / value[2:]
+        if directory:
+            path = Path(directory) / path
+        return scope.allows(str(path))
+    except (ValueError, RuntimeError):
+        return False
+
+
+def command_paths(command):
+    """Recognize literal path operands without evaluating shell syntax."""
+    if isinstance(command, str):
+        if os.name == "nt":
+            command = command.replace("\\", "/")
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        words = lexer
+    elif isinstance(command, list):
+        words = command
+    else:
+        return
+    previous = ""
+    for word in words:
+        if not isinstance(word, str):
+            continue
+        arg = word.partition("=")[2] if "=" in word else word
+        if arg and "://" not in arg and ("/" in arg or os.sep in arg or previous in ("cd", "pushd")):
+            yield arg
+        elif arg.startswith("file:"):
+            yield arg
+        previous = word
+
+
+def hold(value, scope, allowed, directory=None):
+    """Return a coarse reason, never a value from a rejected record."""
+    if isinstance(value, dict):
+        # OpenCode puts the bytes of inline user files in a base64 field.
+        # A text attachment must pass the same checks as the prompt itself.
+        if isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json")):
+            if "data" in value and isinstance(value.get("source"), dict):
+                try:
+                    text = base64.b64decode(value["data"], validate=True).decode()
+                except (ValueError, TypeError):
+                    return "unreadable"
+                if reason := hold(text, scope, allowed, directory):
+                    return reason
+        for key, field in value.items():
+            name = key.lower().replace("_", "").replace("-", "")
+            if name in SECRET_FIELDS and field:
+                return "credential"
+            if name in SESSION_FIELDS and (not isinstance(field, str) or field not in allowed):
+                return "relay"
+            if name in {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature",
+                        "encryptedcontent", "rawreasoning", "providerreplay", "thoughtsignature",
+                        "encryptedreasoning", "rawresponse"}:
+                return "opaque"
+            if name in PATH_FIELDS and field not in (None, "") and not allowed_path(field, scope, directory):
+                return "location"
+            if name in {"cmd", "command", "commandline"}:
+                try:
+                    if any(not allowed_path(p, scope, directory) for p in command_paths(field)):
+                        return "location"
+                except ValueError:
+                    return "location"
+            reason = hold(key, scope, allowed) or hold(field, scope, allowed, directory)
+            if reason:
+                return reason
+    elif isinstance(value, list):
+        for field in value:
+            reason = hold(field, scope, allowed, directory)
+            if reason:
+                return reason
+    elif isinstance(value, str):
+        if SECRET.search(value):
+            return "credential"
+        if any(ref not in allowed for ref in SESSION_ID.findall(value)):
+            return "relay"
+        if scope.projects:
+            value = _mac_fold(value)
+        if os.name == "nt":
+            value = value.replace("\\", "/")
+        if any(pattern.search(value) for pattern in scope.denied_text):
+            return "location"
+    return None

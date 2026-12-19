@@ -1,0 +1,200 @@
+"""Capture local agent histories in a private SQLite archive."""
+import argparse
+from collections import Counter
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import tomllib
+
+from . import __version__, archive, readers
+from .scope import Scope
+
+
+def command_line():
+    parser = argparse.ArgumentParser(
+        prog="acap", description=__doc__, allow_abbrev=False,
+        epilog="Example: acap --config work.toml capture",
+    )
+    parser.add_argument("--version", action="version", version=f"acap {__version__}")
+    parser.add_argument("--config", type=Path, default=Path.home() / ".config/acap/config.toml",
+                        help="settings file (default: ~/.config/acap/config.toml)")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser(
+        "capture", help="save new and revised records once",
+        description="Save sessions under the configured work roots. Exit 3 means the scan "
+                    "finished with gaps; check counts in the JSON receipt.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example work.toml:
+  archive = "~/.local/share/acap"
+  roots = ["~/Projects/widget"]
+  exclude = ["~/Projects/widget/private"]
+  [sources]
+  claude-cli = "~/.claude/projects"
+
+The first capture writes history. Exclusions do not erase previous saves.
+claude-cli includes Desktop sessions in the same store.
+
+Available sources:
+  """ + "\n  ".join(readers.BY_SOURCE) + "\n\nExample: acap --config work.toml capture")
+    run = commands.add_parser("run", help="capture now and daily in the foreground",
+                              epilog="Example: acap run --every-hours 12", allow_abbrev=False)
+    run.add_argument("--every-hours", type=int, default=24, metavar="N",
+                     help="hours between captures (default: 24)")
+    commands.add_parser("status", help="show the last scan and coverage counts per source",
+                        epilog="Example: acap status")
+    snap = commands.add_parser("snapshot", help="save a verified, standalone SQLite copy",
+                               epilog="Example: acap snapshot ~/backups/acap-today")
+    snap.add_argument("directory", type=Path, help="fresh private destination")
+    commands.add_parser(
+        "send", help="send pending commits once, without running capture",
+        description="Run capture first. Send the saved archive over Tailscale. Exit 0 confirms "
+                    "durable receipt through the printed commit. Retry to resume; commits_sent=0 "
+                    "means the receiver is current.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Add to the capture config (use the receiver's Tailscale IPv4 for remote delivery):
+  [send]
+  host = "127.0.0.1"
+  port = 8767
+  token_file = "~/.config/acap/keys/mac"
+
+Use the same private token as the desktop (see acap receive --help).
+Example: acap --config work.toml send""")
+    commands.add_parser(
+        "receive", help="accept archives from configured peers in the foreground",
+        description="Listen on the desktop's Tailscale IPv4. Give each sender a stable name, "
+                    "its own Tailscale IPv4 and a distinct shared token. For a local trial "
+                    "use 127.0.0.1 on both sides.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example desktop.toml for a local trial:
+  [receive]
+  directory = "~/.local/share/acap-received"
+  listen = "127.0.0.1"
+  port = 8767
+  [receive.peers.mac]
+  host = "127.0.0.1"
+  token_file = "~/.config/acap/keys/mac"
+
+Token: 64 random lowercase hex digits in a private file (see WALKTHROUGH.md).
+Each receipt identifies directory/mac/<archive_id>/archive.sqlite.
+Example: acap --config desktop.toml receive""")
+    if len(sys.argv) == 1:
+        parser.print_help()
+        parser.exit(2)
+    args = parser.parse_args()
+    if args.action == "run" and not 1 <= args.every_hours <= 24 * 365:
+        parser.error("--every-hours must be between 1 and 8760")
+    return args
+
+
+def location(value):
+    if not isinstance(value, str) or not Path(value).expanduser().is_absolute():
+        raise ValueError("config paths must be absolute or start with ~/")
+    return Path(value).expanduser()
+
+
+def sources(config):
+    if "sources" in config and "source" in config:
+        raise ValueError("use [sources] or the single OpenCode source, not both")
+    default = config.get("source", "~/.local/share/opencode/opencode.db")
+    paths = config.get("sources", {"opencode": default})
+    if not paths or not isinstance(paths, dict) or paths.keys() - readers.BY_SOURCE.keys():
+        raise ValueError("set [sources] using one or more of: " + ", ".join(readers.BY_SOURCE))
+    paths = {name: location(value).resolve() for name, value in paths.items()}
+    stores = {readers.store_path(name, path) for name, path in paths.items()}
+    if len(stores) != len(paths):
+        raise ValueError("list each native store only once, even when CLI and Desktop share it")
+    return paths
+
+
+def scan(db, name, path, scope):
+    counts = Counter()
+    prior = {r[0] for r in db.execute(
+        "SELECT DISTINCT session_id FROM revisions WHERE source=? AND kind='session'", (name,)
+    )}
+
+    records = readers.read(name, path, scope, counts, prior)
+    result = archive.capture(db, name, records, counts, location=str(path))
+    gaps = sum(n for key, n in counts.items() if key not in {"sessions", "excluded_sessions"})
+    print(json.dumps({"source": name, **result, "gaps": gaps}), flush=True)
+    if gaps:
+        print(f"acap: {name} saved with gaps; see counts for held or unsupported records", file=sys.stderr)
+        return 3
+    return 0
+
+
+def run(args):
+    try:
+        with args.config.open("rb") as file:
+            config = tomllib.load(file)
+    except FileNotFoundError:
+        example = args.action if args.action in ("send", "receive") else "capture"
+        raise ValueError(f"config not found: {args.config}; see acap {example} --help for an example") from None
+    if args.action in ("send", "receive"):
+        from .integrations import deliver
+        return deliver(args.action, config, location)
+    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "send"} or "archive" not in config:
+        raise ValueError("use archive, roots, optional exclude, [sources] and [send] in the config")
+    directory = location(config["archive"])
+    if args.action == "snapshot":
+        result = archive.snapshot(directory, args.directory.expanduser().absolute())
+        print(json.dumps(result))
+        return 0
+    if args.action == "status":
+        print(json.dumps(archive.status(directory)))
+        return 0
+
+    if not isinstance(config.get("roots"), list) or not isinstance(config.get("exclude", []), list):
+        raise ValueError("set roots and exclude to arrays of work directories")
+    scope = Scope([location(p) for p in config["roots"]],
+                  [location(p) for p in config.get("exclude", [])])
+    paths = sources(config)
+    results = []
+    with archive.writer(directory) as db:
+        for name, path in paths.items():
+            try:
+                results.append(scan(db, name, path, scope))
+            except archive.SourceChanged as exc:
+                print(f"acap: {name}: {exc}", file=sys.stderr)
+                results.append(1)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, sqlite3.Error) as exc:
+                # An adapter error can contain raw source material. Report only its class.
+                error = getattr(exc, "sqlite_errorname", type(exc).__name__)
+                print(f"acap: {name}: {error}; check source, archive and free space, then retry",
+                      file=sys.stderr)
+                results.append(1)
+    return 1 if 1 in results else max(results)
+
+
+def main():
+    os.umask(0o077)
+    args = command_line()
+    try:
+        while True:
+            result = run(args)
+            if args.action != "run":
+                return result
+            time.sleep(args.every_hours * 3600)
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorname", "SQLite error")
+        print(f"acap: {code}; check the archive and free space, then retry",
+              file=sys.stderr)
+    except (OSError, HTTPException) as exc:
+        if args.action in ("send", "receive"):
+            print(f"acap: {type(exc).__name__}; check private files and receiver address, then retry",
+                  file=sys.stderr)
+            return 1
+        print(f"acap: {exc}", file=sys.stderr)
+    except ValueError as exc:
+        print(f"acap: {exc}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("acap: interrupted; committed records are safe to retry", file=sys.stderr)
+        return 130
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

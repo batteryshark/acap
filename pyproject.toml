@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "acap"
+dynamic = ["version"]
+description = "Back up coding agent sessions and tool results to a local SQLite archive."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pywin32>=306; sys_platform == 'win32'"]
+license = "MIT"
+license-files = ["LICENSE", "RIGHTS.md"]
+
+[project.urls]
+Repository = "https://github.com/batteryshark/acap"
+
+[project.scripts]
+acap = "acap.__main__:main"
+
+[tool.hatch.version]
+path = "acap/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["acap"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "acap", "bin/acap", "tests", "demo", "config.example.toml",
+    "assets/acap-logo.png", "assets/acap-mark.png", "assets/acap-mark-32.png",
+    "assets/acap-wordmark.svg",
+    "LICENSE", "RIGHTS.md", "README.md", "SECURITY.md", "WALKTHROUGH.md",
+    "pyproject.toml",
+]

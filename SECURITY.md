@@ -1,0 +1,73 @@
+# What goes into a backup?
+
+An archive can contain prompts, source code, command output, images,
+working directories, session links and saved memories from several tools.
+Someone who can read the archive can read those records without the
+original applications. Treat snapshots and received copies the same way.
+
+## Choose the scope before capture
+
+Use narrow `roots` and set `exclude` before the first scan. Exclusions win.
+ACap checks workers independently and holds records when it recognizes
+mixed or unresolved sources. An excluded worker's text can still turn up
+in a paste that doesn't identify where it came from.
+
+On macOS, ACap restricts work to `~/Projects`, rejects symlinked work paths
+and excludes `_planner`, iCloud Drive and Mobile Documents trees. On Windows
+it skips work paths through junctions and other reparse points. On Linux
+and Windows it checks both the observed work path and its resolved target.
+A link that's already gone may be impossible to reconstruct.
+
+Readers filter recognizable credentials, encrypted reasoning and opaque
+provider data. They can't reliably identify secrets in arbitrary text,
+binary attachments or encoded output. A scan with zero reported gaps
+isn't a guarantee that the result is safe to share.
+
+Changing the rules affects future captures. It **doesn't remove old
+revisions**. If two sets of work must never travel together, give them
+separate archives from the start.
+
+## Local access
+
+ACap trusts your OS account, configuration, executable search path and
+local filesystem. The archive is ordinary, unencrypted SQLite. Use a
+private local directory on a filesystem that enforces ownership and
+supports SQLite WAL. Keep the live database out of synced folders.
+
+Let ACap create the archive and snapshot directories. Database files,
+SQLite sidecars and delivery tokens must be regular files with one link.
+On Linux and macOS the directories must be yours with mode `0700` and
+the files yours with mode `0600`.
+
+On Windows, choose a folder under your own profile on local NTFS. ACap
+creates a private directory whose access rules apply to new files. It
+checks ownership and rejects access grants to anyone other than your
+account and Windows SYSTEM. Keep the parent path somewhere other users
+can't rename or replace it. ACap rejects junctions in the destination.
+
+These checks don't isolate processes running as your user, block system
+administrators or protect a disk someone can read offline.
+
+## Optional network delivery
+
+Only `receive` listens for connections. `send` transfers **all saved
+revisions** the receiver lacks, including records excluded since capture.
+The receiver trusts authorized senders to supply their own history.
+Use a distinct token and stable peer name for each sender. To revoke a
+peer, remove its entry and restart the receiver.
+
+The protocol is HTTP with a bearer token. It relies on Tailscale for
+encryption and peer routing. ACap checks the address range, not whether
+Tailscale owns the route. Verify the destination and restrict access to
+the receiving port on your tailnet. For loopback tests, use a machine
+where you trust other processes that could bind that port. The receiver
+checks the sender's address and token; the token doesn't authenticate
+the receiver to the sender.
+
+## Reporting a problem
+
+For a suspected vulnerability, use GitHub's private vulnerability
+reporting option if available. Keep live histories, tokens, screenshots
+and database files out of public issues. For a reader bug, a small
+invented record, the application version and the relevant gap counts
+usually give enough information to reproduce it.

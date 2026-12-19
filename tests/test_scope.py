@@ -1,0 +1,114 @@
+"""Mac policy uses a disposable home; Linux cannot emulate APFS lookup."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from acap.scope import Scope, hold
+from tests import alias
+
+
+class ScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.projects = self.home / "Projects"
+        self.projects.mkdir()
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_mac_ceiling_and_configured_roots_both_apply(self):
+        with patch("sys.platform", "darwin"):
+            wide = Scope([Path("/")], [])
+            narrow = Scope([self.projects / "one"], [])
+        removed = self.projects / "one/removed"
+        self.assertTrue(narrow.allows(str(removed)))
+        self.assertFalse(narrow.allows(str(self.projects / "two")))
+        self.assertTrue(wide.allows(str(self.projects / "two")))
+        for path in (self.home, self.home / "Projects-old", self.home / "Library",
+                     self.home / "projects/one", self.projects / "../Library",
+                     Path("/home/other/Projects/repo"), Path("Projects/one")):
+            with self.subTest(path=path):
+                self.assertFalse(wide.allows(str(path)))
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_mac_denials_apply_to_missing_paths_and_relay_text(self):
+        with patch("sys.platform", "darwin"):
+            scope = Scope([self.home], [self.projects / "Café/Infra"])
+        for relative in ("_planner", "a/b/_PLANNER/history", "a/＿planner",
+                         "iCloud Drive/docs", "repo/MOBILE DOCUMENTS/file",
+                         "com~apple~CloudDocs/item", "CAFE\u0301/infra/private"):
+            path = self.projects / relative
+            with self.subTest(path=path):
+                self.assertFalse(scope.allows(str(path)))
+                self.assertEqual(hold({"path": relative}, scope, {}, self.projects), "location")
+                self.assertEqual(hold(f"read '{path}'", scope, {}), "location")
+        for relative in ("Café/Infra-old", "dev/_planner-tools", "mobile documents.txt"):
+            path = self.projects / relative
+            self.assertTrue(scope.allows(str(path)))
+            self.assertIsNone(hold(str(path), scope, {}))
+        self.assertEqual(hold("read ~/Projects/café/INFRA/config", scope, {}), "location")
+        self.assertEqual(hold({"path": "~/Library/a"}, scope, {}, self.projects), "location")
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_mac_aliases_and_unreadable_components(self):
+        hidden = self.projects / "_planner"
+        hidden.mkdir()
+        (hidden / "back").symlink_to(self.projects)
+        (self.projects / "chain").symlink_to(hidden / "back")
+        (self.projects / "cloud").symlink_to(self.home / "Library/Mobile Documents")
+        (self.home / "outside").symlink_to(self.projects)
+        (self.projects / "loop").symlink_to("loop")
+        personal = self.home / "personal"
+        personal.symlink_to(self.projects / "local")
+        with patch("sys.platform", "darwin"):
+            scope = Scope([self.home], [personal])
+        for path in ("Projects/chain/x", "Projects/cloud", "outside/x",
+                     "Projects/loop", "Projects/LOCAL/config"):
+            with self.subTest(path=path):
+                self.assertFalse(scope.allows(str(self.home / path)))
+        with patch.object(Path, "lstat", side_effect=PermissionError):
+            self.assertFalse(scope.allows(str(self.projects / "unknown")))
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_mac_projects_itself_must_not_redirect(self):
+        self.projects.rmdir()
+        self.projects.symlink_to(self.home / "Library/Mobile Documents")
+        with patch("sys.platform", "darwin"):
+            scope = Scope([self.home], [])
+        self.assertFalse(scope.allows(str(self.projects / "repo")))
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_linux_does_not_apply_mac_rules(self):
+        with patch("sys.platform", "linux"):
+            scope = Scope([self.home], [self.home / "denied"])
+        for relative in ("work/_planner", "work/iCloud Drive", "DENIED/child"):
+            path = str(self.home / relative)
+            self.assertTrue(scope.allows(path))
+            self.assertIsNone(hold(path, scope, {}))
+        self.assertFalse(scope.allows(str(self.home / "denied/child")))
+
+    def test_file_uri_and_shell_operands_resolve_in_the_recorded_directory(self):
+        deny = self.projects / "deny"
+        deny.mkdir()
+        alias(self.projects / "link", deny)
+        scope = Scope([self.projects], [deny])
+        for value in ({"cmd": "cat 'link/file name'"}, {"CommandLine": "cd link && cat data"},
+                      {"command": ["cat", "--file=link/data"]}, {"file_path": "~/Projects/deny/secret"},
+                      {"path": self.projects.as_uri() + "/%6cink/secret"},
+                      {"path": "file://remote/file"}):
+            self.assertEqual(hold(value, scope, {}, self.projects), "location", value)
+        self.assertIsNone(hold({"cmd": "cat 'src/input.txt'"}, scope, {}, self.projects))
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive paths")
+    def test_windows_locations(self):
+        deny = self.projects / "Private"
+        scope = Scope([self.projects], [deny])
+        self.assertTrue(scope.allows(str(self.projects).upper()))
+        self.assertTrue(scope.allows("\\\\?\\" + str(self.projects)))
+        self.assertIsNone(hold({"path": self.projects.as_uri() + "/repo%20one"}, scope, {}))
+        encoded = "file:///" + deny.as_posix().replace(":", "%3A")
+        for item in ({"path": encoded + "/file"},
+                     {"command": r"type private\file"}, str(deny).upper() + "\\file",
+                     deny.as_posix().lower() + "/file", {"path": r"Private.\file"}):
+            self.assertEqual(hold(item, scope, {}, self.projects), "location", item)
