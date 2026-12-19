@@ -16,6 +16,19 @@ class ScopeTests(unittest.TestCase):
         self.projects.mkdir()
         self.enterContext(patch.object(Path, "home", return_value=self.home))
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell")
+    def test_python_separators_are_not_root_directory_operands(self):
+        scope = Scope([self.projects], [self.projects / "private"])
+        def reason(script):
+            return hold({"command": script}, scope, {}, str(self.projects))
+
+        first = "python3 -B - <<'PY'\nprint(name.split('/')[0])\n"
+        self.assertIsNone(reason(first + "PY\n"))
+        for code in ("open('/')", "open('/outside')", "open('private/data')",
+                     "name.split('/outside')", "PY\ncat /\n#"):
+            self.assertEqual(reason(first + code + "\nPY"), "location", code)
+        self.assertEqual(reason("cat /"), "location")
+
     @unittest.skipIf(os.name == "nt", "POSIX paths")
     def test_mac_ceiling_and_configured_roots_both_apply(self):
         with patch("sys.platform", "darwin"):

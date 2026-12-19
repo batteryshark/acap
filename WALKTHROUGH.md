@@ -109,6 +109,13 @@ sessions fell outside the selected scope. Neither count contributes to
 | `legacy_history` | OpenCode V2 records can be saved alongside older message tables that ACap can't read. |
 | `unknown_memories_version` | Codex has an unfamiliar memory store. Keep the original until a reader supports it. |
 | `credential` | A record matched a credential check and was held back. |
+| `location` | A work location, tool operand, or recognized path reference failed a scope check. A session can qualify while individual calls do not. |
+| `relay` | A referenced session could not be verified in scope. This includes IDs mentioned in tool results. |
+
+For OpenCode, test coverage by matching native call IDs, not just session
+counts. Screening either half of a tool interaction can withhold both.
+Only the first blocking check is reported. Counts do not establish that
+the content was personal or that a detected credential was real.
 
 If a source fails, check stderr and `status`. `finished: null` means a
 scan started but hasn't completed. Fix the cause and run `capture` again.

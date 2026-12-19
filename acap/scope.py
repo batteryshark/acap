@@ -154,11 +154,29 @@ def allowed_path(value, scope, directory):
         return False
 
 
+# shlex turns path.split('/') into a standalone "/" operand. Only treat
+# separators as syntax inside a single, quoted Python stdin script. Leave
+# actual paths, including open('/'), and all other commands to normal checks.
+_PYTHON_STDIN = re.compile(
+    r"""python3? (?:-[BSI]+ )*- <<(['"])(\w+)\1\n"""
+)
+_SEPARATOR = re.compile(
+    r"""\.(?:r?split|r?partition|[lr]?strip|startswith|endswith)\(\s*(['"])/\1(?=\s*[,)])"""
+)
+
+
 def command_paths(command):
     """Recognize literal path operands without evaluating shell syntax."""
     if isinstance(command, str):
         if os.name == "nt":
             command = command.replace("\\", "/")
+        elif match := _PYTHON_STDIN.match(command):
+            lines = command[match.end():].split("\n")
+            if lines[-1] == "":
+                lines.pop()
+            marker = match[2]
+            if lines and lines[-1] == marker and marker not in lines[:-1]:
+                command = _SEPARATOR.sub(lambda m: m[0].replace("/", "_"), command)
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
