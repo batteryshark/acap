@@ -315,3 +315,20 @@ class Codex(unittest.TestCase):
         self.assertIn("short", repr(self.data("compaction")))
         self.assertEqual(self.data("tool_result")[0]["payload"]["error"]["message"], "not found")
         self.assertEqual(self.scan(), 0)
+
+    @unittest.skipUnless(__import__("sys").platform == "linux", "Linux desktop policy")
+    def test_all_work_masks_credentials_and_accepts_live_event_types(self):
+        self.scope = Scope(None, [], all_work=True)
+        self.rollout("live",
+            record("response_item", type="additional_tools", id="at1", role="developer", tools=[]),
+            record("response_item", type="configuration_update", reasoning={"effort": "high"}),
+            record("event_msg", type="raw_response_completed", response={"raw": "FORBIDDEN"}),
+            record("event_msg", type="item_completed", item={"type": "Extension", "id": "e1", "kind": "web.search"}),
+            record("event_msg", type="item_completed", item={"type": "ImageView", "id": "i1", "path": "/tmp/a.png"}),
+            record("response_item", type="function_call", call_id="c1", name="shell", arguments='{"cmd":"echo API_KEY=FORBIDDEN"}'),
+            record("response_item", type="function_call_output", call_id="c1", output="done"))
+        self.scan()
+        self.assertEqual(self.counts, {"sessions": 1, "masked_tool": 1})
+        self.assertEqual(len(self.data("tool_call")), 1)
+        self.assertEqual(len(self.data("tool_result")), 1)
+        self.assertTrue(self.data("tool_call")[0]["credential_masked"])

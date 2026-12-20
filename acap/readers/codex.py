@@ -14,7 +14,7 @@ import sqlite3
 
 from ..archive import Event
 from ..private import single_file
-from ..scope import Scope, hold
+from ..scope import Scope, hold, mask_credentials
 from .streams import json_rows, linked, store_files
 
 
@@ -277,7 +277,7 @@ def projects(db, scope, allowed, counts):
             counts["unreadable"] += 1
 
 
-def references(value, allowed):
+def references(value, scope, allowed):
     """Codex carries thread references in fields, status-map keys and user XML."""
     if isinstance(value, dict):
         if value.get("type") in ("reasoning_text", "raw_reasoning", "encrypted_reasoning"):
@@ -286,30 +286,31 @@ def references(value, allowed):
             if field is None:
                 continue
             name = key.lower().replace("_", "")
-            if name.endswith(("threadid", "agentid")) or name == "forkedfromid":
-                if not isinstance(field, str) or field not in allowed:
-                    return "relay"
-            if name.endswith(("threadids", "agentids")):
-                if not isinstance(field, list) or any(ref not in allowed for ref in field):
-                    return "relay"
-            if key in ("status", "statuses", "agents_states") and isinstance(field, dict):
-                if field.keys() - allowed.keys():
-                    return "relay"
+            if not scope.all_work:
+                if name.endswith(("threadid", "agentid")) or name == "forkedfromid":
+                    if not isinstance(field, str) or field not in allowed:
+                        return "relay"
+                if name.endswith(("threadids", "agentids")):
+                    if not isinstance(field, list) or any(ref not in allowed for ref in field):
+                        return "relay"
+                if key in ("status", "statuses", "agents_states") and isinstance(field, dict):
+                    if field.keys() - allowed.keys():
+                        return "relay"
             if name in ("encryptedcontent", "rawcontent", "rawreasoning", "providerreplay",
                         "replacementhistory", "rawresponse", "native", "providermetadata",
                         "encryptedreasoning", "signature"):
                 return "opaque"
-            if reason := references(field, allowed):
+            if reason := references(field, scope, allowed):
                 return reason
     elif isinstance(value, list):
         for part in value:
-            if reason := references(part, allowed):
+            if reason := references(part, scope, allowed):
                 return reason
-    elif isinstance(value, str) and "<subagent_notification" in value:
+    elif isinstance(value, str) and not scope.all_work and "<subagent_notification" in value:
         for block in value.split("<subagent_notification")[1:]:
             try:
                 notice = json.loads(block.split(">", 1)[1].split("</subagent_notification>", 1)[0])
-                if notice.get("agent_id") not in allowed or references(notice, allowed):
+                if notice.get("agent_id") not in allowed or references(notice, scope, allowed):
                     return "relay"
             except (ValueError, IndexError, AttributeError, TypeError):
                 return "relay"
@@ -321,7 +322,7 @@ def references(value, allowed):
 
 def screen(value, scope, allowed, directory=None):
     try:
-        return hold(value, scope, allowed, directory) or references(value, allowed)
+        return hold(value, scope, allowed, directory) or references(value, scope, allowed)
     except (ValueError, TypeError, RecursionError):
         return "unreadable"
 
@@ -362,6 +363,8 @@ def decode(origin, body):
                 yield "tool_result", fields(body, "type id call_id name output result error status")
         elif tag in RESULTS:
             yield "tool_result", fields(body, "type id call_id name output tools status error success")
+        elif tag in ("additional_tools", "configuration_update"):
+            yield "metadata", fields(body, "type id role tools reasoning model effort")
         else:
             raise ValueError
     elif origin == "event_msg":
@@ -379,10 +382,12 @@ def decode(origin, body):
             elif item["type"] in ("UserMessage", "AgentMessage", "Plan"):
                 yield "message", fields(item, "type id content text phase")
             elif item["type"] in ("CommandExecution", "FileChange", "McpToolCall", "WebSearch",
-                                  "ImageGeneration", "DynamicToolCall"):
+                                  "ImageGeneration", "DynamicToolCall", "CollabAgentToolCall"):
                 yield "tool_call" if tag == "item_started" else "tool_result", item
             elif item["type"] == "ContextCompaction":
                 yield "compaction", fields(item, "type id")
+            elif item["type"] in ("Extension", "SubAgentActivity", "ImageView"):
+                yield "metadata", item
             else:
                 raise ValueError
         elif tag.endswith(("_begin", "_end")) and tag.rpartition("_")[0] in TOOL_EVENTS:
@@ -400,7 +405,7 @@ def decode(origin, body):
             yield "metadata", body
         elif tag == "task_complete":
             yield "metadata", fields(body, "type turn_id duration_ms")
-        elif tag != "agent_reasoning_raw_content":
+        elif tag not in ("agent_reasoning_raw_content", "raw_response_completed"):
             raise ValueError
     else:
         raise ValueError
@@ -416,8 +421,8 @@ def tool_hold(body, scope, allowed, directory):
                 data = None
             if reason := screen(data, scope, allowed, directory):
                 return reason
-        if key == "arguments" and body.get("name") in ("wait", "wait_agent", "send_input",
-                                                       "resume_agent", "close_agent"):
+        if not scope.all_work and key == "arguments" and body.get("name") in ("wait", "wait_agent", "send_input",
+                                                                               "resume_agent", "close_agent"):
             ids = data.get("ids", [data.get("id")]) if isinstance(data, dict) else []
             if not isinstance(ids, list) or not ids or any(i not in allowed for i in ids):
                 return "relay"
@@ -444,11 +449,11 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
             tag = body.get("type")
             item = body.get("item", {})
             call = body.get("call_id") or item.get("id") or body.get("id")
-            if origin == "response_item" and tag == "agent_message":
+            if not scope.all_work and origin == "response_item" and tag == "agent_message":
                 if body.get("sender_thread_id", body.get("author")) not in allowed:
                     counts["relay"] += 1
                     continue
-            if untrusted and (body.get("role") == "user" or tag == "user_message"
+            if not scope.all_work and untrusted and (body.get("role") == "user" or tag == "user_message"
                               or item.get("type") == "UserMessage" or origin == "compacted"):
                 counts["relay"] += 1
                 continue
@@ -466,6 +471,18 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
                 reason = reason or screen(payload, scope, allowed, directory)
                 if kind in ("tool_call", "tool_result"):
                     reason = reason or tool_hold(payload, scope, allowed, directory)
+            if scope.all_work and reason == "credential":
+                detail = mask_credentials(detail)
+                parts = [(kind, mask_credentials(payload)) for kind, payload in parts]
+                detail["credential_masked"] = True
+                reason = screen(detail, scope, allowed, directory)
+                for kind, payload in parts:
+                    reason = reason or screen(payload, scope, allowed, directory)
+                    if kind in ("tool_call", "tool_result"):
+                        reason = reason or tool_hold(payload, scope, allowed, directory)
+                if not reason:
+                    is_tool = any(kind in ("tool_call", "tool_result") for kind, _ in parts)
+                    counts["masked_tool" if is_tool else "masked_message"] += 1
             if reason:
                 if call:
                     blocked.add(call)

@@ -73,7 +73,7 @@ def fixture(app, work):
     upload.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
     (brain / "task.md").write_text("Run checks")
     call = pb((1, "c1"), (2, "run_command"), (3, '{"CommandLine":"make check"}'), (7, "FORBIDDEN"))
-    planner = pb((8, "Running checks"), (3, "FORBIDDEN"), (7, call), (14, "FORBIDDEN"))
+    planner = pb((8, "Running checks"), (3, "Visible step thought"), (7, call), (14, "FORBIDDEN"))
     user = pb((2, "Try this"), (9, pb((1, "image/png"), (5, str(upload)), (6, "FORBIDDEN"))))
     conversation(app, LEAD, work, [(14, pb((19, pb((2, "Ask a worker")))))])
     conversation(app, WORKER, work / "nested checkout", [
@@ -86,7 +86,7 @@ def fixture(app, work):
         {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>Try this</USER_REQUEST>",
          "media": [{"mime_type": "image/png", "uri": upload.as_uri()}]},
         {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Running checks",
-         "thinking": "FORBIDDEN", "thinking_summary": "One test target",
+         "thinking": "Visible step thought", "thinking_summary": "One test target",
          "tool_calls": [{"name": "run_command", "args": {"CommandLine": "make check"}}]},
         {"step_index": 2, "type": "GENERIC", "content": "Created At: 12:00\nmake: failed"},
     ]
@@ -266,3 +266,19 @@ class Antigravity(unittest.TestCase):
         self.assertIn(b"own answer", data)
         self.assertNotIn(b"FORBIDDEN", data)
         self.assertNotIn(DENIED.encode(), data)
+
+    @unittest.skipUnless(__import__("sys").platform == "linux", "Linux desktop policy")
+    def test_all_work_keeps_random_uuids_thinking_and_masks_credentials(self):
+        self.scope = Scope(None, [], all_work=True)
+        (self.app / "conversations").mkdir(parents=True)
+        planner = pb((8, "answer"), (3, "deep visible reasoning"), (14, "FORBIDDEN"))
+        conversation(self.app, WORKER, self.work, [
+            (14, pb((1, 14), (19, pb((2, f"check {DENIED} with password=FORBIDDEN"))))),
+            (15, pb((1, 15), (20, planner))),
+        ])
+        counts = self.capture()["counts"]
+        self.assertEqual(counts, {"sessions": 1, "masked_message": 1})
+        raw = (self.store / "archive.sqlite").read_bytes()
+        self.assertIn(b"deep visible reasoning", raw)
+        self.assertIn(DENIED.encode(), raw)
+        self.assertNotIn(b"FORBIDDEN", raw)

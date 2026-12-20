@@ -14,8 +14,11 @@ def write(path, *rows):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
-def message(cwd, content, role="user", sid="lead", **extra):
-    return dict(type=role, sessionId=sid, cwd=str(cwd), message=dict(role=role, content=content), **extra)
+def message(cwd, content, role="user", sid="lead", message_extra=None, **extra):
+    msg = dict(role=role, content=content)
+    if message_extra:
+        msg.update(message_extra)
+    return dict(type=role, sessionId=sid, cwd=str(cwd), message=msg, **extra)
 
 
 class Claude(unittest.TestCase):
@@ -48,11 +51,13 @@ class Claude(unittest.TestCase):
             {"type": "api-request", "params": "FORBIDDEN"},
             message(self.work, [{"type": "image", "source": {
                 "media_type": "image/png", "type": "base64", "data": "iVBORw0KGgo="}}]),
-            message(self.work, [{"type": "thinking", "thinking": "FORBIDDEN"},
+            message(self.work, [{"type": "thinking", "thinking": "visible thought", "signature": "FORBIDDEN"},
                                 {"type": "redacted_thinking", "data": "FORBIDDEN"},
-                                {"type": "text", "text": "visible"}], "assistant", uuid="explain"),
+                                {"type": "text", "text": "visible"}], "assistant", uuid="explain",
+                    message_extra={"usage": {"input_tokens": 100, "output_tokens": 42}}),
             message(self.work, [{"type": "thinking", "thinking": "summary", "signature": "FORBIDDEN"},
                                 tool], "assistant", thinkingDisplay="summarized", uuid="call"),
+            {"type": "session-owner", "accountUuid": "acc", "organizationUuid": "org", "via": "login"},
             message(self.work, [result], uuid="answer", toolUseResult={"stderr": "full output"}),
             message(self.work / "next", "again", uuid="again"),
             message(self.work / "next", "again", uuid="again"),
@@ -63,13 +68,16 @@ class Claude(unittest.TestCase):
         data = self.scan()
         self.assertEqual(self.counts, {"sessions": 1})
         self.assertEqual([(r.kind, r.seq) for r in data], [
-            ("project", -1), ("memory", -1), ("session", -1), ("media", 2), ("message", 3),
-            ("thinking", 4), ("tool_call", 4), ("tool_result", 5), ("message", 6),
-            ("message", 7), ("error", 8)])
+            ("project", -1), ("memory", -1), ("session", -1), ("media", 2),
+            ("thinking", 3), ("message", 3), ("thinking", 4), ("tool_call", 4),
+            ("tool_result", 6), ("message", 7), ("message", 8), ("error", 9)])
         self.assertEqual(data[2].data["directory"], str(self.work))
-        self.assertIn("full output", repr(data[7]))
-        self.assertEqual(data[6].data["call_id"], data[7].data["call_id"])
-        self.assertEqual(data[7].data["payload"]["is_error"], True)
+        self.assertEqual(data[4].data["payload"], {"type": "thinking_text", "text": "visible thought"})
+        self.assertEqual(data[5].data["usage"], {"input_tokens": 100, "output_tokens": 42})
+        self.assertEqual(data[6].data["payload"], {"type": "thinking_summary", "text": "summary"})
+        self.assertIn("full output", repr(data[8]))
+        self.assertEqual(data[7].data["call_id"], data[8].data["call_id"])
+        self.assertEqual(data[8].data["payload"]["is_error"], True)
         with archive.writer(self.home / "store") as db:
             def capture():
                 return archive.capture(db, "claude-cli", self.scan(), self.counts, location=str(self.root))["saved"]
@@ -232,3 +240,19 @@ class Claude(unittest.TestCase):
         self.assertEqual(self.counts["partial_tail"], 1)
         self.assertEqual(self.counts["unreadable"], 2)
         self.assertEqual(self.counts["unsafe_file"], 1)
+
+    @unittest.skipUnless(__import__("sys").platform == "linux", "Linux desktop policy")
+    def test_all_work_masks_credentials_and_keeps_thinking_and_usage(self):
+        self.scope = Scope(None, [], all_work=True)
+        write(self.main,
+              message(self.work, "run with password=FORBIDDEN and <task-notification><task-id>other</task-id></task-notification>"),
+              message(self.work, [
+                  {"type": "thinking", "thinking": "step by step thought", "signature": "FORBIDDEN"},
+                  {"type": "text", "text": "done"},
+              ], "assistant", thinkingDisplay="updates",
+                  message_extra={"usage": {"input_tokens": 10, "output_tokens": 5}}))
+        events = self.scan()
+        self.assertEqual(self.counts, {"sessions": 1, "masked_message": 1})
+        self.assertIn("step by step thought", repr(events))
+        self.assertIn("input_tokens", repr(events))
+        self.assertIn("credential_masked", repr(events))

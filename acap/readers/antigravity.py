@@ -13,7 +13,7 @@ import sqlite3
 
 from ..archive import Event
 from ..private import single_file
-from ..scope import Scope, hold, local_path
+from ..scope import Scope, hold, local_path, mask_credentials
 from . import antigravity_trajectory
 from .streams import json_rows, native_bytes
 
@@ -300,6 +300,8 @@ def decode(row, log, counts):
                 counts["log_mismatch"] += 1
         if kind == 15 and isinstance(log.get("thinking_summary"), str):
             step["thinking_summary"] = log["thinking_summary"]
+        if kind == 15 and isinstance(log.get("thinking"), str) and log["thinking"] and not step.get("thinking"):
+            step["thinking"] = log["thinking"]
         media = log.get("media") or []
         if not isinstance(media, list):
             counts["unavailable_media"] += 1
@@ -322,12 +324,13 @@ def screen(value, scope, allowed, directory):
         if isinstance(obj, dict):
             for key, item in obj.items():
                 name = key.lower().replace("_", "")
-                if name.endswith(("conversationid", "agentid")) or name in ("sender", "recipient"):
-                    if item not in allowed:
-                        return "relay"
-                if name.endswith(("conversationids", "agentids")):
-                    if not isinstance(item, list) or any(ref not in allowed for ref in item):
-                        return "relay"
+                if not scope.all_work:
+                    if name.endswith(("conversationid", "agentid")) or name in ("sender", "recipient"):
+                        if item not in allowed:
+                            return "relay"
+                    if name.endswith(("conversationids", "agentids")):
+                        if not isinstance(item, list) or any(ref not in allowed for ref in item):
+                            return "relay"
                 if name not in ("callid", "projectid"):
                     todo.append(item)
         elif isinstance(obj, list):
@@ -335,7 +338,7 @@ def screen(value, scope, allowed, directory):
         elif isinstance(obj, str):
             if "<conversation_history>" in obj or "<tool_result " in obj:
                 return "opaque"
-            if any(sid not in allowed for sid in UUID.findall(obj)):
+            if not scope.all_work and any(sid not in allowed for sid in UUID.findall(obj)):
                 return "relay"
 
 
@@ -363,10 +366,13 @@ def attachments(brain, idx, media, scope, allowed, counts):
             counts["unavailable_media"] += 1
 
 
-def events(sid, idx, data, step, calls, summary, media):
+def events(sid, idx, data, step, calls, summary, thinking, media):
     kind = data["step_type"]
-    if summary:
-        yield Event(sid, str(idx), -2, "thinking", idx, {**data, "payload": {"text": summary}})
+    if thinking or summary:
+        payload = {"text": thinking or summary}
+        if thinking and summary and summary != thinking:
+            payload["summary"] = summary
+        yield Event(sid, str(idx), -2, "thinking", idx, {**data, "payload": payload})
     if kind != 15 or step.get("text") or (media and not calls):
         if kind in (14, 15):
             step["role"] = "user" if kind == 14 else "assistant"
@@ -408,7 +414,8 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
             media = step.pop("media", [])
             calls = step.pop("calls", [])
             summary = step.pop("thinking_summary", "")
-            if untrusted_parent and kind in (14, 23, 101):
+            thinking = step.pop("thinking", "")
+            if not scope.all_work and untrusted_parent and kind in (14, 23, 101):
                 counts["relay"] += 1
                 continue
             if kind == 132:
@@ -423,21 +430,32 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
                         step["parsed"] = json.loads(step["output"])
                     except ValueError:
                         pass
-            if kind == 101 and (step.get("message_kind") == "agent_message" or "[Message]" in step["text"]):
+            if not scope.all_work and kind == 101 and (step.get("message_kind") == "agent_message" or "[Message]" in step["text"]):
                 counts["relay"] += 1
                 continue
-            if kind == 14 and log and log.get("source") not in (None, "USER_EXPLICIT"):
+            if not scope.all_work and kind == 14 and log and log.get("source") not in (None, "USER_EXPLICIT"):
                 counts["relay"] += 1
                 continue
-            if not (step.get("text") or step.get("output") or step.get("error") or calls or media or summary):
+            if not (step.get("text") or step.get("output") or step.get("error") or calls or media or summary or thinking):
                 raise ValueError
-            if reason := screen([data, step, summary, calls], scope, allowed, directory):
+            reason = screen([data, step, summary, thinking, calls], scope, allowed, directory)
+            if scope.all_work and reason == "credential":
+                data = mask_credentials(data)
+                step = mask_credentials(step)
+                summary = mask_credentials(summary)
+                thinking = mask_credentials(thinking)
+                calls = mask_credentials(calls)
+                data["credential_masked"] = True
+                reason = screen([data, step, summary, thinking, calls], scope, allowed, directory)
+                if not reason:
+                    counts["masked_tool" if (kind == 132 or calls) else "masked_message"] += 1
+            if reason:
                 counts[reason] += 1
                 continue
             step.pop("input", None)  # Repeated in result metadata; checked above.
             step.pop("parsed", None)
             # Validate the entire step before admitting any of its parts.
-            for record in list(events(sid, idx, data, step, calls, summary, media)):
+            for record in list(events(sid, idx, data, step, calls, summary, thinking, media)):
                 if record.kind == "tool_call":
                     cid = record.data["call_id"]
                     pending[cid] = record.data["payload"]["name"]

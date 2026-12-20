@@ -118,19 +118,29 @@ class Scope:
 
 
 SESSION_ID = re.compile(r"\bses_[A-Za-z0-9_-]+")
+# Match real credential literals and key prefixes without mangling ordinary code
+# (e.g., `char *token = strtok(...)`, `token: str`, `password = os.getenv(...)`).
+_NON_SECRET_VALUE = (
+    r"(?:None|null|true|false|int|str|float|bool|dict|list|bytes|any|object|string|number|boolean|"
+    r"required|optional|missing|empty|invalid|expired|masked|redacted|"
+    r"os\.(?:getenv|environ)|process\.env|env\.|getenv|strtok|split|strip|read|load|get_|"
+    r"\[credential masked\]|<redacted>|\$\{|\"\"|''|``)"
+)
 SECRET = re.compile(
     r"-----BEGIN [ A-Z]*PRIVATE KEY-----|"
-    r"\bbearer\s+\S+|://[^/\s:@]+:[^/\s@]+@|"
-    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,})|"
-    r"""\b[\w-]{0,64}(?:api[_-]?key|password|secret[_-]?access[_-]?key|secret|token)\b['"]?\s*[:=]\s*\S[^\r\n]*""",
+    r"\bbearer\s+(?![{\[<$])[a-zA-Z0-9_.+/=-]{8,}|://[^/\s:@]+:[^/\s@]+@|"
+    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|"
+    r"xox[abprs]-[\w-]{10,}|ya29\.[\w-]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|"
+    r"""(?:"[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)"\s*:\s*"(?!""" + _NON_SECRET_VALUE + r""")[^"\r\n]{4,}")|"""
+    r"""(?:\b[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)\b['"]?\s*[:=]\s*(?!""" + _NON_SECRET_VALUE + r"""\b)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|(?![a-zA-Z_][\w.]*\s*\()[^\s,;'"`()\[\]{}]{4,}))""",
     re.IGNORECASE,
 )
-SECRET_FIELDS = {"authorization", "apikey", "password", "accesstoken", "refreshtoken",
+SECRET_FIELDS = {"authorization", "apikey", "password", "passwd", "accesstoken", "refreshtoken",
                  "secret", "token", "cookie", "privatekey", "awssecretaccesskey", "clientsecret"}
 
 
 def mask_credentials(value):
-    """Assignments can contain spaces and quotes. Mask through the line end."""
+    """Mask credential literals and secret dict fields without wiping unrelated code."""
     if isinstance(value, str):
         if "PRIVATE KEY-----" in value.upper():
             return "[private key material withheld]"

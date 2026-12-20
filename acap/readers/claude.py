@@ -18,7 +18,7 @@ import re
 from typing import Iterator
 
 from ..archive import Event
-from ..scope import Scope, hold
+from ..scope import Scope, hold, mask_credentials
 from .streams import json_rows, linked, native_bytes, store_files
 
 
@@ -298,13 +298,14 @@ def content(block, row):
         kind = "error" if row.get("isApiErrorMessage") else "message"
         return ("compaction" if row.get("isCompactSummary") else kind), pick(block, "type text")
     if typ in ("thinking", "thinking_summary", "redacted_thinking"):
-        text = block.get("summary")
-        if typ == "thinking_summary":
-            text = block.get("text", text)
-        if typ == "thinking" and row.get("thinkingDisplay") == "summarized":
-            text = block.get("thinking", text)
-        if isinstance(text, str) and text and typ != "redacted_thinking":
-            return "thinking", {"type": "thinking_summary", "text": text}
+        if typ == "redacted_thinking":
+            return None
+        text = block.get("thinking") if typ == "thinking" else block.get("text")
+        if not (isinstance(text, str) and text):
+            text = block.get("summary")
+        if isinstance(text, str) and text:
+            kind_type = "thinking_summary" if (typ == "thinking_summary" or row.get("thinkingDisplay") == "summarized") else "thinking_text"
+            return "thinking", {"type": kind_type, "text": text}
         return None
     if typ in ("image", "document"):
         return "media", media(block)
@@ -359,54 +360,57 @@ def other(row):
     if typ not in ("api-request", "api-request-blob", "api-request-shape", "api-request-route",
                    "file-history-snapshot", "file-history-delta", "last-prompt", "cost-state",
                    "bridge-session", "tools-used", "atis-latch", "denial-counts", "data-flow-records",
-                   "data-flow-incomplete", "artifact-autoreact-ledger"):
+                   "data-flow-incomplete", "artifact-autoreact-ledger", "session-owner"):
         raise ValueError
 
 
-def check(value, allowed, tasks):
+def check(value, scope, allowed, tasks):
     """Check Claude-specific references, also inside structured tool outputs."""
     if isinstance(value, dict):
         if value.get("type") in ("thinking", "redacted_thinking", "api-request"):
             return "opaque"
         if value.get("type") in ("image", "document") and "source" in value:
             media(value)
-        if value.get("kind") == "peer" and not (value.get("senderTaskId") or value.get("fromSession")):
-            return "relay"
-        origin = value.get("origin")
-        if (value.get("commandMode") == "task-notification" or value.get("turnOrigin") == "task-notification"
-                or isinstance(origin, dict) and origin.get("kind") == "task-notification"):
-            if "<task-id>" not in str(value) and "runId" not in value and not (
-                    isinstance(origin, dict) and origin.get("runId")):
+        if not scope.all_work:
+            if value.get("kind") == "peer" and not (value.get("senderTaskId") or value.get("fromSession")):
                 return "relay"
+            origin = value.get("origin")
+            if (value.get("commandMode") == "task-notification" or value.get("turnOrigin") == "task-notification"
+                    or isinstance(origin, dict) and origin.get("kind") == "task-notification"):
+                if "<task-id>" not in str(value) and "runId" not in value and not (
+                        isinstance(origin, dict) and origin.get("runId")):
+                    return "relay"
         for key, item in value.items():
             name = key.lower().replace("_", "").replace("-", "")
             if name in ("native", "signature", "thinking", "encryptedcontent", "providerdata",
                         "wiretoolinputs", "provideroptions", "providermetadata", "encryptedreasoning",
                         "providerreplay", "rawreasoning", "rawresponse"):
                 return "opaque"
-            if name in ("fromsession", "forkedfromsessionid", "clisessionid") and item not in allowed:
-                return "relay"
-            if name in ("agentid", "parentagentid", "childagentid", "sourceagentid",
-                        "sendertaskid", "taskid", "runid") and item not in tasks:
-                return "relay"
-            if reason := check(item, allowed, tasks):
+            if not scope.all_work:
+                if name in ("fromsession", "forkedfromsessionid", "clisessionid") and item not in allowed:
+                    return "relay"
+                if name in ("agentid", "parentagentid", "childagentid", "sourceagentid",
+                            "sendertaskid", "taskid", "runid") and item not in tasks:
+                    return "relay"
+            if reason := check(item, scope, allowed, tasks):
                 return reason
     elif isinstance(value, list):
         for item in value:
-            if reason := check(item, allowed, tasks):
+            if reason := check(item, scope, allowed, tasks):
                 return reason
     elif isinstance(value, str):
-        ids = re.findall(r"<task-id>([^<]+)</task-id>|\bagentId:\s*([\w-]+)", value)
-        if ("<task-notification>" in value and not ids or
-                any((task or agent) not in tasks for task, agent in ids)):
-            return "relay"
+        if not scope.all_work:
+            ids = re.findall(r"<task-id>([^<]+)</task-id>|\bagentId:\s*([\w-]+)", value)
+            if ("<task-notification>" in value and not ids or
+                    any((task or agent) not in tasks for task, agent in ids)):
+                return "relay"
     elif isinstance(value, float) and not math.isfinite(value):
         return "unreadable"
 
 
 def screen(data, scope, allowed, directory, tasks):
     try:
-        return check(data, allowed, tasks) or hold(data, scope, allowed, directory)
+        return check(data, scope, allowed, tasks) or hold(data, scope, allowed, directory)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return "unreadable"
 
@@ -416,7 +420,7 @@ def parts(row, detail, orphan, counts):
         yield 0, other(row)
         return
     msg = row["message"]
-    detail.update(pick(msg, "role model id stop_reason"))
+    detail.update(pick(msg, "role model id stop_reason usage"))
     if row.get("isApiErrorMessage") and isinstance(row.get("error"), str):
         detail["error"] = row["error"]
     blocks = msg["content"]
@@ -477,7 +481,9 @@ def conversation(log, parent, scope, allowed, tasks, counts):
             detail = pick(row, "type timestamp version cwd gitBranch entrypoint parentUuid logicalParentUuid "
                                "isSidechain isMeta turnOrigin origin permissionMode permissionDecision "
                                "sourceToolAssistantUUID toolDenialKind apiErrorStatus isApiErrorMessage "
-                               "parentSessionId childSessionId sourceSessionId childAgentId sourceAgentId")
+                               "parentSessionId childSessionId sourceSessionId childAgentId sourceAgentId "
+                               "thinkingDisplay thinkingDurationMs effort perTurnEffort requestedModel "
+                               "costUSD durationMs")
             if row.get("sessionId") in log.sources:
                 detail["sessionId"] = row["sessionId"]
             item = row.get("uuid", f"line:{number}")
@@ -487,17 +493,19 @@ def conversation(log, parent, scope, allowed, tasks, counts):
                 occurrences[item] += 1
             slot = str(occurrences[item]) if occurrences[item] > 1 else ""
             if reason := screen(row.get("metadata"), scope, allowed, cwd, tasks):
-                counts[reason] += 1
-                continue
-            for ordinal, part in parts(row, detail, log.agent and not parent, counts):
+                if not (scope.all_work and reason == "credential"):
+                    counts[reason] += 1
+                    continue
+            for ordinal, part in parts(row, detail, log.agent and not parent and not scope.all_work, counts):
                 if not part:
                     continue
                 kind, payload = part
                 data = {**detail, "payload": payload}
                 if kind != "tool_result" and "toolUseResult" in row:
                     if reason := screen(row["toolUseResult"], scope, allowed, cwd, tasks):
-                        counts[reason] += 1
-                        continue
+                        if not (scope.all_work and reason == "credential"):
+                            counts[reason] += 1
+                            continue
                 if kind in ("tool_call", "tool_result"):
                     call = payload["id" if kind == "tool_call" else "tool_use_id"]
                     if not identifier(call):
@@ -511,13 +519,20 @@ def conversation(log, parent, scope, allowed, tasks, counts):
                         name = calls.get(call)
                         result = payload.get("toolUseResult")
                         required = {"Agent": "agentId", "Task": "agentId", "Workflow": "runId"}.get(name)
-                        if not name or (required and not payload.get("is_error")
+                        if not name or (not scope.all_work and required and not payload.get("is_error")
                                         and not (isinstance(result, dict) and result.get(required))):
                             counts["relay"] += 1
                             continue
                         payload["name"] = name
                         detached_output(log, payload, counts)
-                if reason := screen(data, scope, allowed, cwd, tasks):
+                reason = screen(data, scope, allowed, cwd, tasks)
+                if scope.all_work and reason == "credential":
+                    data = mask_credentials(data)
+                    data["credential_masked"] = True
+                    reason = screen(data, scope, allowed, cwd, tasks)
+                    if not reason:
+                        counts["masked_tool" if kind in ("tool_call", "tool_result") else "masked_message"] += 1
+                if reason:
                     counts[reason] += 1
                     continue
                 if kind == "tool_call":

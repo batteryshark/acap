@@ -124,6 +124,30 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(hold(value, scope, {}, self.projects), "location", value)
         self.assertIsNone(hold({"cmd": "cat 'src/input.txt'"}, scope, {}, self.projects))
 
+    def test_secret_regex_avoids_ordinary_code_false_positives(self):
+        scope = Scope([self.projects], [self.projects / "private"])
+        for benign in (
+            'char *token = strtok(line, ",");',
+            'token = line.split()',
+            'def parse(token: str, input_token: int) -> None:',
+            'sudo: a password is required',
+            'password = os.getenv("DB_PASSWORD")',
+            'api_key = process.env.OPENAI_API_KEY',
+            'secret = None',
+        ):
+            with self.subTest(benign=benign):
+                self.assertIsNone(hold(benign, scope, {}))
+        for real_secret in (
+            'password=FORBIDDEN',
+            '"password": "FORBIDDEN with spaces"',
+            'API_KEY=FORBIDDEN',
+            'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0In0.abcde',
+            'sk-1234567890abcdef1234567890',
+            '-----BEGIN OPENSSH PRIVATE KEY-----',
+        ):
+            with self.subTest(real_secret=real_secret):
+                self.assertEqual(hold(real_secret, scope, {}), "credential")
+
     @unittest.skipUnless(os.name == "nt", "Windows drive paths")
     def test_windows_locations(self):
         deny = self.projects / "Private"

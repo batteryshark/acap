@@ -99,8 +99,11 @@ def decode(row):
             step["media"] = media(user.get(9, ()))
         case 15:
             planner = child(payload, 20)
-            # Fields 3/16 and 14 are private thoughts and signatures.
+            # Field 14 is the opaque thought signature; field 3 is visible thinking.
             step["text"] = text(planner, 8) or text(planner, 1)
+            thought = text(planner, 3)
+            if thought:
+                step["thinking"] = thought
             step["calls"] = [call(fields(item)) for item in planner.get(7, ())]
         case 17:
             error = child(payload, 24, 3)
