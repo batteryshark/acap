@@ -6,6 +6,7 @@ Only format 0 (including the older implicit 0) has a verified decoder.
 from collections import Counter
 from contextlib import closing, contextmanager
 import base64
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -359,8 +360,13 @@ def attachments(brain, idx, media, scope, allowed, counts):
                 continue
             if path.suffix.lower() not in MEDIA or not safe(path).is_file():
                 raise ValueError
-            data = {"name": name, "mime": ref["mime_type"],
-                    "base64": base64.b64encode(native_bytes(path)).decode("ascii")}
+            raw = native_bytes(path)
+            if scope.stub_media:
+                data = {"name": name, "mime": ref["mime_type"],
+                        "sha256": sha256(raw).hexdigest(), "bytes": len(raw)}
+            else:
+                data = {"name": name, "mime": ref["mime_type"],
+                        "base64": base64.b64encode(raw).decode("ascii")}
             yield Event(brain.name, str(idx), -1, "media", idx, data, "media:" + name)
         except (*BAD_DATA, RuntimeError, OSError):
             counts["unavailable_media"] += 1

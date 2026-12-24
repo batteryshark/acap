@@ -37,20 +37,24 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(reason("cat /"), "location")
 
     @unittest.skipIf(os.name == "nt", "POSIX paths")
-    def test_mac_ceiling_and_configured_roots_both_apply(self):
+    def test_mac_exclusion_only_and_configured_roots_apply(self):
         with patch("sys.platform", "darwin"):
             wide = Scope([Path("/")], [])
             narrow = Scope([self.projects / "one"], [])
-            all_except = Scope(None, [self.projects / "private"])
+            all_except = Scope(None, [self.projects / "private", self.home / "Documents"])
         removed = self.projects / "one/removed"
+        downloads = self.home / "Downloads/old-house"
         self.assertTrue(narrow.allows(str(removed)))
         self.assertFalse(narrow.allows(str(self.projects / "two")))
+        self.assertFalse(narrow.allows(str(downloads)))
         self.assertTrue(wide.allows(str(self.projects / "two")))
+        self.assertTrue(wide.allows(str(downloads)))
         self.assertTrue(all_except.allows(str(self.projects / "two")))
+        self.assertTrue(all_except.allows(str(downloads)))
         self.assertFalse(all_except.allows(str(self.projects / "PRIVATE/nested")))
-        for path in (self.home, self.home / "Projects-old", self.home / "Library",
-                     self.home / "projects/one", self.projects / "../Library",
-                     Path("/home/other/Projects/repo"), Path("Projects/one")):
+        self.assertFalse(all_except.allows(str(self.home / "DOCUMENTS/tax")))
+        for path in (self.home / "Library", self.home / "LIBRARY/Keychains",
+                     self.projects / "../Library", Path("Projects/one")):
             with self.subTest(path=path):
                 self.assertFalse(wide.allows(str(path)))
                 self.assertFalse(all_except.allows(str(path)))

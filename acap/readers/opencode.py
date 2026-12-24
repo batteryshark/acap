@@ -274,7 +274,10 @@ def conversation(db, sid, scope, allowed, counts, root, tables):
         expected = {file["uri"] for file in header[0].data["payload"].get("files", []) if "uri" in file}
         for digest, mime, body in attachments(db, root, message, tables, mixed, counts):
             expected.discard("media:" + digest)
-            payload = {"mime": mime, "base64": base64.b64encode(body).decode("ascii")}
+            if scope.stub_media:
+                payload = {"mime": mime, "sha256": sha256(body).hexdigest(), "bytes": len(body)}
+            else:
+                payload = {"mime": mime, "base64": base64.b64encode(body).decode("ascii")}
             yield Event(sid, message["id"], -1, "media", message["seq"], payload, "attachment:" + digest)
         if expected:
             counts["missing_attachment"] += len(expected)

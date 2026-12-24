@@ -141,7 +141,7 @@ def run(args):
     if args.action in ("sync", "receive"):
         from .integrations import deliver
         return deliver(args.action, config, location)
-    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync", "all_work", "external_tools"} or "archive" not in config:
+    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync", "all_work", "external_tools", "stub_media"} or "archive" not in config:
         raise ValueError("use archive, roots, exclude or Linux all_work, [sources] and optional [sync]")
     directory = location(config["archive"])
     if args.action == "snapshot":
@@ -159,7 +159,8 @@ def run(args):
     scope = Scope(None if roots is None else [location(p) for p in roots],
                   [location(p) for p in exclude],
                   all_work=config.get("all_work", False),
-                  external_tools=config.get("external_tools", False))
+                  external_tools=config.get("external_tools", False),
+                  stub_media=config.get("stub_media", False))
     paths = sources(config)
     results = []
     with archive.writer(directory) as db:

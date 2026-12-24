@@ -40,12 +40,15 @@ def _has_no_symlinks(path):
 
 
 class Scope:
-    def __init__(self, roots, exclude, *, all_work=False, external_tools=False):
+    def __init__(self, roots, exclude, *, all_work=False, external_tools=False, stub_media=False):
         if type(all_work) is not bool or (all_work and sys.platform != "linux"):
             raise ValueError("all_work must be a boolean and can only be enabled on Linux")
         if type(external_tools) is not bool or (external_tools and sys.platform != "darwin"):
             raise ValueError("external_tools must be a boolean and is only available on macOS")
+        if type(stub_media) is not bool:
+            raise ValueError("stub_media must be a boolean")
         self.all_work = all_work
+        self.stub_media = stub_media
         if all_work:
             if roots is not None or exclude:
                 raise ValueError("choose all_work or roots/exclude, not both")
@@ -56,7 +59,8 @@ class Scope:
             roots = ()  # Exclusion-only capture still applies platform and location checks.
         elif not roots:
             raise ValueError("roots cannot be empty; omit it to use exclude alone")
-        self.projects = Path.home() / "Projects" if sys.platform == "darwin" else None
+        self.mac_home = Path.home() if sys.platform == "darwin" else None
+        self.mac_library = Path(_mac_fold(str(self.mac_home / "Library"))) if self.mac_home else None
         self.roots = set()
         self.excluded = set()
         for paths, target in ((roots, self.roots), (exclude, self.excluded)):
@@ -64,12 +68,12 @@ class Scope:
                 if not path.is_absolute() or ".." in path.parts:
                     raise ValueError("use absolute work directories without '..'")
                 target.add(path)
-                if not self.projects or target is self.excluded:
+                if not self.mac_home or target is self.excluded:
                     target.add(path.resolve())
         self.denied_text = []
-        if self.projects:
+        if self.mac_home:
             self.excluded = {Path(_mac_fold(str(p))) for p in self.excluded}
-            home = Path(_mac_fold(str(self.projects.parent)))
+            home = Path(_mac_fold(str(self.mac_home)))
             for p in self.excluded:
                 if p.is_relative_to(home):
                     alias = Path("~") / p.relative_to(home)
@@ -105,12 +109,12 @@ class Scope:
                 return False
             if not _has_no_symlinks(path):
                 return False
-        if self.projects:
-            if not self._operand and not path.is_relative_to(self.projects):
-                return False
+        if self.mac_home:
             if not self._operand and self.roots and not any(path.is_relative_to(p) for p in self.roots):
                 return False
             folded = Path(_mac_fold(str(path)))
+            if not self._operand and self.mac_library and folded.is_relative_to(self.mac_library):
+                return False
             if _MAC_DENIED.intersection(folded.parts):
                 return False
             if any(folded.is_relative_to(p) for p in self.excluded):
@@ -296,7 +300,7 @@ def hold(value, scope, allowed, directory=None):
             return "credential"
         if not scope.all_work and any(ref not in allowed for ref in SESSION_ID.findall(value)):
             return "relay"
-        if scope.projects:
+        if scope.mac_home:
             value = _mac_fold(value)
         if os.name == "nt":
             value = value.replace("\\", "/")

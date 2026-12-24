@@ -290,6 +290,28 @@ def media(block):
     return {"type": block["type"], "source": pick(source, "type media_type data")}
 
 
+def stub_media_blocks(value):
+    """Replace validated base64 image/document blobs with compact sha256/size stubs."""
+    if isinstance(value, dict):
+        if value.get("type") in ("image", "document") and isinstance(value.get("source"), dict):
+            src = value["source"]
+            if src.get("type") == "base64" and isinstance(src.get("data"), str):
+                raw = base64.b64decode(src["data"], validate=True)
+                return {
+                    **value,
+                    "source": {
+                        "type": "stub",
+                        "media_type": src.get("media_type"),
+                        "sha256": sha256(raw).hexdigest(),
+                        "bytes": len(raw),
+                    },
+                }
+        return {k: stub_media_blocks(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [stub_media_blocks(v) for v in value]
+    return value
+
+
 def content(block, row):
     if isinstance(block, str):
         block = {"type": "text", "text": block}
@@ -546,6 +568,8 @@ def conversation(log, parent, scope, allowed, tasks, counts):
                 if kind == "tool_result" and isinstance(result, dict):
                     if identifier(result.get("backgroundTaskId")):
                         tasks.add(result["backgroundTaskId"])
+                if scope.stub_media:
+                    data = stub_media_blocks(data)
                 yield Event(sid, item, ordinal, kind, number, data, slot)
         except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             counts["unreadable"] += 1

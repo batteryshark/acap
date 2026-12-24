@@ -299,3 +299,30 @@ class Claude(unittest.TestCase):
         self.assertIn("step by step thought", repr(events))
         self.assertIn("input_tokens", repr(events))
         self.assertIn("credential_masked", repr(events))
+
+    def test_stub_media_replaces_top_level_and_tool_result_base64(self):
+        import base64
+        from hashlib import sha256
+        png = b"\x89PNG\r\n\x1a\nfake-viewport-frame"
+        b64 = base64.b64encode(png).decode("ascii")
+        self.scope = Scope([self.work], [], stub_media=True)
+        write(self.main,
+              message(self.work, [{"type": "image", "source": {
+                  "type": "base64", "media_type": "image/png", "data": b64}}]),
+              message(self.work, [{"type": "tool_use", "id": "call1", "name": "screenshot", "input": {}}], "assistant"),
+              message(self.work, [{"type": "tool_result", "tool_use_id": "call1", "content": [
+                  {"type": "text", "text": "captured"},
+                  {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+              ]}]))
+        events = self.scan()
+        self.assertEqual(self.counts, {"sessions": 1})
+        serialized = json.dumps([e.data for e in events])
+        self.assertNotIn(b64, serialized)
+        self.assertIn(sha256(png).hexdigest(), serialized)
+        media_ev = next(e for e in events if e.kind == "media")
+        self.assertEqual(media_ev.data["payload"]["source"], {
+            "type": "stub", "media_type": "image/png",
+            "sha256": sha256(png).hexdigest(), "bytes": len(png),
+        })
+        tr_ev = next(e for e in events if e.kind == "tool_result")
+        self.assertEqual(tr_ev.data["payload"]["content"][1]["source"]["type"], "stub")
