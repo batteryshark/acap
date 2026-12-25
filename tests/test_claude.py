@@ -100,6 +100,7 @@ class Claude(unittest.TestCase):
                     message_extra={"usage": {"input_tokens": 100, "output_tokens": 42}}),
             message(self.work, [{"type": "thinking", "thinking": "summary", "signature": "FORBIDDEN"},
                                 tool], "assistant", thinkingDisplay="summarized", uuid="call"),
+            {"type": "call-started", "toolUseId": "read", "name": "Read", "input": {"file_path": "gone.zip"}},
             {"type": "session-owner", "accountUuid": "acc", "organizationUuid": "org", "via": "login"},
             message(self.work, [result], uuid="answer", toolUseResult={"stderr": "full output"}),
             message(self.work / "next", "again", uuid="again"),
@@ -113,7 +114,7 @@ class Claude(unittest.TestCase):
         self.assertEqual([(r.kind, r.seq) for r in data], [
             ("project", -1), ("memory", -1), ("session", -1), ("media", 2),
             ("thinking", 3), ("message", 3), ("thinking", 4), ("tool_call", 4),
-            ("tool_result", 6), ("message", 7), ("message", 8), ("error", 9)])
+            ("tool_result", 7), ("message", 8), ("message", 9), ("error", 10)])
         self.assertEqual(data[2].data["directory"], str(self.work))
         self.assertEqual(data[4].data["payload"], {"type": "thinking_text", "text": "visible thought"})
         self.assertEqual(data[5].data["usage"], {"input_tokens": 100, "output_tokens": 42})

@@ -67,8 +67,9 @@ def _message(kind, data):
             _check(data, (*common, "description"), text=str)
         case "assistant":
             _check(data, (*common, "finish", "rawFinish", "native", "tokens", "cost",
-                          "snapshot", "error", "retry"), agent=str, model=dict, content=list)
+                          "snapshot", "error", "retry", "credentialID"), agent=str, model=dict, content=list)
             message.pop("native", None)
+            message.pop("credentialID", None)
             # Normal turns store [] here and use session_part. Imports can inline text.
             message["content"] = [_text(part) for part in data["content"]]
             if "retry" in data:
@@ -79,7 +80,7 @@ def _message(kind, data):
                 message["error"] = _error(data["error"])
                 return "error", message
         case "compaction":
-            extras = (*common, "cost", "tokens", "model", "native")
+            extras = (*common, "cost", "tokens", "model", "native", "credentialID")
             if data.get("status") == "failed":
                 _check(data, extras, reason=str, status=str, error=dict)
                 message["error"] = _error(data["error"])
@@ -88,6 +89,7 @@ def _message(kind, data):
             else:
                 raise ValueError("unsupported compaction state")
             message.pop("native", None)
+            message.pop("credentialID", None)
             return "compaction", message
         case "idle":
             _check(data, (*common, "error"), outcome=str)

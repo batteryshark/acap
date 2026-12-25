@@ -32,6 +32,13 @@ class EventTests(unittest.TestCase):
                                native={"responseId": "opaque"}, finish="stop")
         self.assertEqual((kind, header["model"]), ("message", model))
         self.assertNotIn("native", header)
+        # OpenCode 2.6 also names the login it used. That identifies an account, not the work.
+        self.assertEqual(message("assistant", model=model, agent="build", content=[], finish="stop",
+                                 credentialID="cred_fixture"), (kind, header))
+        kind, summary = message("compaction", reason="auto", status="completed", summary="So far.",
+                                credentialID="cred_fixture")
+        self.assertEqual((kind, summary["summary"]), ("compaction", "So far."))
+        self.assertNotIn("credentialID", summary)
         visible = {"type": "reasoning", "text": "Check the index."}
         self.assertEqual(list(decode("session_part", "reasoning", reasoning)),
                          [("thinking", visible)])

@@ -369,6 +369,8 @@ def other(row):
             return
         if att["type"] == "queued_command":
             return "message", pick(att, "type prompt origin commandMode isMeta runId")
+        if att["type"] == "command_permissions":
+            return "metadata", pick(att, "type allowedTools")
         if att["type"] == "hook_success" and not row.get("rendered"):
             return "metadata", pick(att, "type hookName hookEvent toolUseID content stdout stderr "
                                         "exitCode command durationMs")
@@ -382,7 +384,8 @@ def other(row):
                "queue-operation", "relocated", "derived-from", "agent-setting"):
         return "metadata", pick(row, "customTitle aiTitle agentName mode permissionMode summary "
                                      "operation content relocatedCwd sessions agentSetting")
-    if typ not in ("api-request", "api-request-blob", "api-request-shape", "api-request-route",
+    # call-started repeats the tool_use block that follows it.
+    if typ not in ("call-started", "api-request", "api-request-blob", "api-request-shape", "api-request-route",
                    "file-history-snapshot", "file-history-delta", "last-prompt", "cost-state",
                    "bridge-session", "tools-used", "atis-latch", "denial-counts", "data-flow-records",
                    "data-flow-incomplete", "artifact-autoreact-ledger", "session-owner"):
