@@ -1,6 +1,7 @@
 """Work locations and recognizable cross-session references."""
 import base64
 from copy import copy
+import json
 import os
 from pathlib import Path
 import re
@@ -144,8 +145,8 @@ _NON_SECRET_VALUE = (
 SECRET = re.compile(
     r"-----BEGIN [ A-Z]*PRIVATE KEY-----|"
     r"\bbearer\s+(?![{\[<$])[a-zA-Z0-9_.+/=-]{8,}|://[^/\s:@]+:[^/\s@]+@|"
-    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|"
-    r"xox[abprs]-[\w-]{10,}|ya29\.[\w-]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|"
+    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|(?-i:AKIA[0-9A-Z]{16}|AIza[\w-]{35})|"
+    r"xox[abprs]-[\w-]{10,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|"
     r"""(?:"[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)"\s*:\s*"(?!""" + _NON_SECRET_VALUE + r""")[^"\r\n]{4,}")|"""
     r"""(?:\b[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)\b['"]?\s*[:=]\s*(?!""" + _NON_SECRET_VALUE + r"""\b)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|(?![a-zA-Z_][\w.]*\s*\()[^\s,;'"`()\[\]{}]{4,}))""",
     re.IGNORECASE,
@@ -154,17 +155,38 @@ SECRET_FIELDS = {"authorization", "apikey", "password", "passwd", "accesstoken",
                  "secret", "token", "cookie", "privatekey", "awssecretaccesskey", "clientsecret"}
 
 
+def attached_text(value):
+    """The text of an inline user file. OpenCode puts its bytes in a base64 field. None for anything else."""
+    if (isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json"))
+            and "data" in value and isinstance(value.get("source"), dict)):
+        return base64.b64decode(value["data"], validate=True).decode()
+    return None
+
+
 def mask_credentials(value):
-    """Mask credential literals and secret dict fields without wiping unrelated code."""
+    """Mask credential literals and secret dict fields without wiping unrelated code.
+
+    Looks wherever hold() looks, or a secret it found would stay in the saved copy.
+    """
     if isinstance(value, str):
         if "PRIVATE KEY-----" in value.upper():
             return "[private key material withheld]"
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                parsed = None
+            # Names like "token" are only recognized as JSON fields.
+            if (masked := mask_credentials(parsed)) != parsed:
+                value = json.dumps(masked, ensure_ascii=False)
         return SECRET.sub("[credential masked]", value)
     if isinstance(value, dict):
         result = {}
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
             result[key] = None if name in SECRET_FIELDS and field else mask_credentials(field)
+        if (text := attached_text(value)) is not None:
+            result["data"] = base64.b64encode(mask_credentials(text).encode()).decode("ascii")
         return result
     if isinstance(value, list):
         return [mask_credentials(field) for field in value]
@@ -259,16 +281,13 @@ def command_paths(command):
 def hold(value, scope, allowed, directory=None):
     """Return a coarse reason, never a value from a rejected record."""
     if isinstance(value, dict):
-        # OpenCode puts the bytes of inline user files in a base64 field.
         # A text attachment must pass the same checks as the prompt itself.
-        if isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json")):
-            if "data" in value and isinstance(value.get("source"), dict):
-                try:
-                    text = base64.b64decode(value["data"], validate=True).decode()
-                except (ValueError, TypeError):
-                    return "unreadable"
-                if reason := hold(text, scope, allowed, directory):
-                    return reason
+        try:
+            text = attached_text(value)
+        except (ValueError, TypeError):
+            return "unreadable"
+        if reason := hold(text, scope, allowed, directory):
+            return reason
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
             if name in SECRET_FIELDS and field:

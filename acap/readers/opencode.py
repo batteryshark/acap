@@ -118,7 +118,7 @@ def decode_row(row, scope, allowed, counts, root, directory, *, data=None):
             policy = scope.tools if kind in ("tool_call", "tool_result") else scope
             reason = hold(payload, policy, allowed, directory)
             if scope.all_work and reason == "credential":
-                for key in ("input", "content", "metadata", "error", "text", "description", "summary"):
+                for key in ("input", "content", "metadata", "error", "text", "description", "summary", "files"):
                     if key in payload:
                         payload[key] = mask_credentials(payload[key])
                 masked = True
@@ -399,7 +399,13 @@ def read(path, scope, counts, prior):
                     session[field] = row[field]
                 elif row[field]:
                     counts["relay"] += 1
-            if reason := hold(session, scope, allowed, row["directory"]):
+            reason = hold(session, scope, allowed, row["directory"])
+            if scope.all_work and reason == "credential":  # Without its session row, a conversation isn't found again.
+                session["title"] = mask_credentials(session["title"])
+                session["credential_masked"] = True
+                if not (reason := hold(session, scope, allowed, row["directory"])):
+                    counts["masked_message"] += 1
+            if reason:
                 counts[reason] += 1
             else:
                 yield Event(sid, "", -1, "session", -1, session)

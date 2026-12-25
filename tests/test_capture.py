@@ -138,6 +138,24 @@ exclude = ["{self.private.as_posix()}"]
             self.assertNotIn("with spaces", stored)
         self.assertEqual(self.run_cli("capture", status=3)["saved"], 0)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux desktop policy")
+    def test_all_work_keeps_a_prompt_and_title_that_mention_a_credential(self):
+        self.settings.write_text(self.settings.read_text().split("roots =")[0]+"all_work = true\n")
+        self.session("titled", self.work, None)
+        self.db.execute("UPDATE session_v2 SET title='Rotate password: FORBIDDEN' WHERE id='titled'")
+        text = b"harmless\napi_key = settings.api_key\npassword=FORBIDDEN\n"
+        self.message("titled", 1, "user", {"text": "Look at this file", "files": [
+            {"mime": "text/plain", "name": "a.py", "source": {"type": "inline"}, "data": base64.b64encode(text).decode()}]})
+        self.assertEqual(self.run_cli("capture", status=3)["counts"], {"sessions": 3, "masked_message": 2})
+        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
+            self.assertNotIn("FORBIDDEN", repr(list(db.iterdump())))
+            session, = db.execute("SELECT data FROM latest WHERE kind='session' AND session_id='titled'").fetchone()
+            self.assertIn("Rotate", session)
+            prompt, = (d for d, in db.execute("SELECT data FROM latest WHERE session_id='titled'") if "Look at this file" in d)
+            saved = base64.b64decode(json.loads(prompt)["payload"]["files"][0]["data"]).decode()
+            self.assertIn("harmless", saved)
+            self.assertNotIn("FORBIDDEN", saved)
+
     def test_queued_shell_event_is_not_a_delivered_message(self):
         self.db.execute("""CREATE TABLE session_inbox(id,session_id,type,payload,delivery,
                            wake_on_restart,enqueued_seq,time_created)""")

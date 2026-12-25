@@ -282,3 +282,18 @@ class Antigravity(unittest.TestCase):
         self.assertIn(b"deep visible reasoning", raw)
         self.assertIn(DENIED.encode(), raw)
         self.assertNotIn(b"FORBIDDEN", raw)
+
+    @unittest.skipUnless(__import__("sys").platform == "linux", "Linux desktop policy")
+    def test_a_secret_field_in_a_json_result_is_masked_in_the_saved_text(self):
+        self.scope = Scope(None, [], all_work=True)
+        (self.app / "conversations").mkdir(parents=True)
+        result = '{"token": "FORBIDDEN", "password": "FORBIDDEN", "status": "kept"}'
+        call = pb((8, "reading"), (7, pb((1, "c"), (2, "run_command"), (3, '{"CommandLine":"status"}'))))
+        conversation(self.app, WORKER, self.work, [
+            (15, pb((1, 15), (20, call))),
+            (132, pb((1, 132), (5, pb((4, pb((1, "c"), (2, "run_command"))))), (140, pb((2, pb((1, result))))))),
+        ])
+        self.assertEqual(self.capture()["counts"], {"sessions": 1, "masked_tool": 1})
+        raw = (self.store / "archive.sqlite").read_bytes()
+        self.assertIn(b"kept", raw)
+        self.assertNotIn(b"FORBIDDEN", raw)

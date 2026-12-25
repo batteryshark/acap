@@ -317,6 +317,17 @@ class Codex(unittest.TestCase):
         self.assertEqual(self.scan(), 0)
 
     @unittest.skipUnless(__import__("sys").platform == "linux", "Linux desktop policy")
+    def test_all_work_masks_a_secret_field_in_a_json_result(self):
+        self.scope = Scope(None, [], all_work=True)
+        self.rollout("live",
+            record("response_item", type="function_call", call_id="c1", name="shell", arguments='{"cmd":"status"}'),
+            record("response_item", type="function_call_output", call_id="c1",
+                   output='{"token":"FORBIDDEN","password":"FORBIDDEN","status":"kept"}'))
+        self.scan()
+        self.assertEqual(self.counts, {"sessions": 1, "masked_tool": 1})
+        self.assertIn("kept", repr(self.data("tool_result")))
+        self.assertNotIn("FORBIDDEN", repr(self.data("tool_result")))
+
     def test_all_work_masks_credentials_and_accepts_live_event_types(self):
         self.scope = Scope(None, [], all_work=True)
         self.rollout("live",
