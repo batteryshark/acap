@@ -231,6 +231,23 @@ def withhold(value):
     return value
 
 
+def damaged(broken, last):
+    """Turn a transcript's lines that aren't JSON into records. last is the number of its last good line.
+
+    A crash in mid-write breaks a single line: nothing to learn there. If
+    several follow the last good line, the harness has changed its format.
+    """
+    changed = [number for number in broken if number > last]
+    if last and len(changed) == 1:
+        changed = []
+    for number, text in broken.items():
+        text = mask_credentials(_ENCODED.sub("[opaque data withheld]", text))
+        if number in changed:
+            yield number, {"payload": {"type": "broken-line"}, "not_understood": {"line": text}}
+        else:
+            yield number, {"payload": {"type": "broken-line", "text": text}}
+
+
 def screened(value, scope, screen):
     """Return (value, masked, reason to hold it).
 

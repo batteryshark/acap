@@ -387,32 +387,6 @@ opencode = "{self.source.as_posix()}"
         self.assertNotIn(b"FORBIDDEN", contents)
         self.assertIn(b"visible summary", contents)
 
-    def test_inline_parts_obey_the_same_scope_and_revision_rules(self):
-        self.db.execute("DELETE FROM session_part")
-        data = {"model": {"id": "demo", "providerID": "local"}, "agent": "build",
-                "providerState": {"raw": "FORBIDDEN"}, "time": {"created": 2},
-                "content": [
-                    {"type": "reasoning", "text": "visible summary",
-                     "state": {"reasoningEncryptedContent": "FORBIDDEN"}},
-                    dict(self.tool, providerState={"raw": "FORBIDDEN"}),
-                    dict(self.tool, name="openchamber_secret", id="FORBIDDEN"),
-                    {"type": "text", "text": "done", "state": {"phase": "final_answer"}},
-                ]}
-        for text in ("original", "corrected"):
-            self.tool["state"]["content"][0]["text"] = text
-            self.db.execute("UPDATE session_message SET data=?", (json.dumps(data),))
-            result = self.run_cli("capture", status=3)
-            self.assertEqual(result["gaps"], 1)
-        self.assertEqual(result["saved"], 1)
-        self.assertEqual(self.run_cli("capture", status=3)["saved"], 0)
-        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
-            rows = db.execute("SELECT ordinal,kind,rev,data FROM revisions WHERE item_id='worker2'").fetchall()
-        self.assertNotIn("FORBIDDEN", repr(rows))
-        self.assertIn("visible summary", repr(rows))
-        self.assertIn("final_answer", repr(rows))
-        self.assertEqual(sorted(r[:3] for r in rows if r[1].startswith("tool_")),
-                         [(1, "tool_call", 1), (1, "tool_result", 1), (1, "tool_result", 2)])
-
     def test_relay_secret_and_bad_row_stay_local(self):
         self.session("outside", self.private, "lead")
         self.message("lead", 1, "synthetic", {

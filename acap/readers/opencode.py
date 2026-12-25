@@ -36,7 +36,7 @@ def switched(data):
     """The directories a location-switched message moved to and from."""
     switch = json.loads(data)
     paths = [switch["location"]["directory"]]
-    if "previous" in switch:  # Since 2.6 the old location is wrapped like the new one.
+    if "previous" in switch:  # Seen since 2026-12-21: the old location is wrapped like the new one.
         previous = switch["previous"]
         paths.append(previous.get("location", previous)["directory"])
     return paths
@@ -388,7 +388,7 @@ def shell_output(db, root, scope, allowed, counts):
     """Full command output. A tool result holds a cut-off copy, and OpenCode deletes these files after a week."""
     seen = set()
     for sid, part in db.execute("""
-        SELECT session_id, data FROM session_part WHERE type='tool' AND instr(data, '/shell/') > 0 ORDER BY rowid
+        SELECT session_id, data FROM session_part WHERE instr(data, '/shell/') > 0 ORDER BY rowid
     """):
         for name in SHELL_FILE.findall(part):
             path = root / "shell" / name

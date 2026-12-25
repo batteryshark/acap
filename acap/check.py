@@ -13,7 +13,7 @@ import sqlite3
 import time
 
 from . import archive, private
-from .readers import antigravity, claude, codex, opencode, streams
+from .readers import antigravity, claude, codex, opencode, plain, streams
 
 STALE = 2 * 86400
 LATE = 3600  # A record can reach the disk some time after the time it carries.
@@ -36,13 +36,11 @@ def connect(path):
 
 def jsonl(path):
     """Rows with their time. A row without one happened no later than the next that has one."""
-    rows = list(streams.json_rows(path, problems := Counter()))
+    rows = list(streams.json_rows(path, Counter(), broken=True))
     after = path.stat().st_mtime
     for number, row in reversed(rows):
         after = seconds(row.get("timestamp")) or after
         yield number, row, after
-    for _ in range(problems["unreadable"]):
-        yield None, None, after
 
 
 # Each source yields (kind of record, its key in the archive, time, field names, reason to leave it out).
@@ -51,6 +49,9 @@ def jsonl(path):
 OPENCODE_TABLES = set("""session_v2 session_message session_part instruction_state instruction_entry instruction_blob
     project session_inbox credential event_sequence kv space worktree migration sqlite_sequence sqlite_stat1
     sqlite_stat4""".split())  # Checked below, a queue whose rows become messages, or OpenCode's own state.
+
+
+SECRET_TOOL, SECRET = "openchamber_secret", "holds a secret the user typed in"
 
 
 def opencode_records(path, saved):
@@ -65,12 +66,13 @@ def opencode_records(path, saved):
             data = load(data)
             yield f"{kind} message", (sid, mid, -1, ""), created, data, None
             for n, part in enumerate(data["content"] if isinstance(data.get("content"), list) else ()):
-                yield "message part", (sid, mid, n, ""), created, part if isinstance(part, dict) else (), None
+                part = part if isinstance(part, dict) else {}
+                yield "message part", (sid, mid, n, ""), created, part, SECRET if part.get("name") == SECRET_TOOL else None
         for sid, mid, n, kind, created, data in db.execute(
                 "SELECT session_id,message_id,ordinal,type,time_created,data FROM session_part"):
-            named.update(re.findall(r"sh_\w+\.out", data))
+            named.update(re.findall(r"/shell/\w+/(sh_\w+\.out)", data))
             data = load(data)
-            why = "holds a secret the user typed in" if data.get("name") == "openchamber_secret" else None
+            why = SECRET if data.get("name") == SECRET_TOOL else None
             yield f"{kind} part", (sid, mid, n, ""), created, data, why
             state = data.get("state")
             if kind == "tool" and isinstance(state, dict) and state.get("status") in ("completed", "error"):
@@ -145,13 +147,13 @@ def claude_records(path, saved):
             yield f"transcript in {middle[-1] if len(middle) > 1 else 'a session folder'}", None, changed, (), None
             continue
         sid = claude.Log(file, path / project, owner, agent, run).sid
-        rows = sorted(jsonl(file), key=lambda r: r[0] or 0)
+        rows = sorted(jsonl(file), key=lambda r: r[0])
         if rows:
             yield "conversation", (sid, ""), rows[0][2], (), None
         seen = Counter()
         for number, row, when in rows:
-            if row is None:
-                yield "line that isn't JSON", None, when, (), None
+            if streams.BROKEN in row:
+                yield "line that isn't JSON", (sid, f"line:{number}", 0, ""), when, (), None
                 continue
             kind, item, slot = row.get("type"), f"line:{number}", ""
             if claude.identifier(row.get("uuid")):
@@ -190,7 +192,7 @@ def codex_records(path, saved):
             if ".jsonl" not in file.name:
                 yield f"{file.suffix or 'other'} file in {folder}", None, file.stat().st_mtime, (), None
                 continue
-            rows = sorted(jsonl(file), key=lambda r: r[0] or 0)
+            rows = sorted(jsonl(file), key=lambda r: r[0])
             name = codex.FILENAME.search(file.name)
             head = rows[0][1] if rows else None
             head = (head.get("payload") if isinstance(head.get("payload"), dict) else head) if head else {}
@@ -198,8 +200,8 @@ def codex_records(path, saved):
             page = name[2] if name and name[2] else "rollout"
             yield "conversation", (sid, ""), rows[0][2] if rows else None, (), None
             for number, row, when in rows:
-                if row is None:
-                    yield "line that isn't JSON", None, when, (), None
+                if streams.BROKEN in row:
+                    yield "line that isn't JSON", (sid, page, number - 1), when, (), None
                     continue
                 body = row.get("payload") if isinstance(row.get("payload"), dict) else row
                 origin, kind = row.get("type"), body.get("type")
@@ -300,13 +302,8 @@ def archived(db, source):
     return saved
 
 
-def plain(names):
-    """Field names are format, but a dictionary's keys can be content."""
-    return ", ".join(sorted({n if re.fullmatch(r"[\w.#-]{1,40}", str(n)) else "?" for n in map(str, names)})[:5])
-
-
 def source_problems(db, source, path, known):
-    scan = db.execute("""SELECT started,finished,id=(SELECT max(id) FROM scans WHERE source=?1) FROM scans
+    scan = db.execute("""SELECT started,finished,id=(SELECT max(id) FROM scans WHERE source=?1),counts FROM scans
                          WHERE source=?1 AND finished IS NOT NULL ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
     if not scan:
         yield "no capture has ever finished"
@@ -316,6 +313,12 @@ def source_problems(db, source, path, known):
     start = seconds(scan[0])
     if time.time() - start > STALE:
         yield f"the last finished capture is from {scan[1]} UTC"
+    for remark, n in sorted(json.loads(scan[3]).items()):
+        kind, _, text = remark.partition(": ")
+        if kind == "withheld":
+            yield f"{n} {text}"
+        elif kind == "new":
+            print(f"note: {source}: {n} {text}")
     missing, where, fields, present, left_out = Counter(), defaultdict(set), defaultdict(Counter), defaultdict(set), Counter()
     saved = archived(db, source)
     for kind, key, when, names, why in RECORDS[source.partition("-")[0]](path, saved):
@@ -341,21 +344,6 @@ def source_problems(db, source, path, known):
             print(f"left out: {source}: {n} {kind}: {why}")
 
 
-def not_understood(db):
-    """Saved, but in a format the reader didn't know at the time."""
-    found = Counter()
-    for source, kind, data in db.execute("""SELECT source,kind,data FROM latest
-            WHERE data LIKE '%"not_understood":%' AND json_type(data,'$.not_understood') IS NOT NULL"""):
-        data = json.loads(data)
-        names = data["not_understood"]
-        payload = data.get("payload")
-        native = payload.get("type") if isinstance(payload, dict) else None
-        what = native or data.get("type") or data.get("step_type") or kind
-        held = isinstance(names, dict) and names.keys() == {"withheld"}
-        found[source, kind == "unknown", held, plain([what]), plain(names)] += 1
-    return found
-
-
 def run(directory, paths, known=False):
     problems = 0
     file = private.database(directory, create=False)
@@ -371,11 +359,4 @@ def run(directory, paths, known=False):
             except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
                 problems += 1
                 print(f"{source}: can't be compared ({type(exc).__name__}); its layout may have changed")
-        for (source, whole, held, what, names), n in not_understood(db).most_common():
-            if held:
-                problems += 1
-                print(f"{source}: {n} {what} saved without content; it holds a secret that can't be masked")
-            else:
-                print(f"note: {source}: {n} {what} saved " + (
-                    "as found; this version can't read them yet" if whole else f"with the new field {names}"))
     return 3 if problems else 0

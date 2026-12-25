@@ -14,8 +14,8 @@ import sqlite3
 
 from ..archive import Event
 from ..private import single_file
-from ..scope import Scope, hold, screened, unread, withhold
-from .streams import json_rows, linked, store_files
+from ..scope import Scope, damaged, hold, screened, unread, withhold
+from .streams import BROKEN, json_rows, linked, store_files
 
 
 BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
@@ -125,6 +125,9 @@ def rollouts(home, counts):
 
 def records(path, counts, **checks):
     for line, row in json_rows(path, counts, **checks):
+        if BROKEN in row:
+            yield line, line - 1, None, BROKEN, row
+            continue
         if "payload" in row:
             origin, body = row.get("type"), row["payload"]
         elif line == 1 and "id" in row and "type" not in row:
@@ -489,7 +492,12 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
     # First pass already counted malformed lines. Keep physical positions stable
     # across a bad line, an in-place edit, compression and archival.
     second = Counter()
-    for line, seq, created, origin, body in records(page.path, second, verify=page.blocks):
+    broken, last = {}, 0
+    for line, seq, created, origin, body in records(page.path, second, verify=page.blocks, broken=scope.all_work):
+        if origin == BROKEN:
+            broken[line] = body[BROKEN]
+            continue
+        last = line
         if line > 1 and not scope.all_work and seq < page.meta.get("subagent_history_start_ordinal", 0):
             continue
         data = context(origin, body)
@@ -569,6 +577,8 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
         for (kind, _), payload in zip(kinds, payloads):
             slot = "result" if kind == "tool_result" and len(parts) > 1 else ""
             yield Event(sid, page.page or "rollout", line - 1, kind, seq, {**detail, "payload": payload}, slot)
+    for line, data in damaged(broken, last):
+        yield Event(sid, page.page or "rollout", line - 1, "unknown", line - 1, data)
     for key in ("changed_during_scan", "unreadable_stream", "unsafe_file"):
         if second[key]:
             counts[key] += second[key]

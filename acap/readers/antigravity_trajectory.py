@@ -66,7 +66,7 @@ SEEN = {
     14: {(): {1, 4, 5, 19}, (19,): {1, 2, 3, 4, 7, 9, 12, 13, 18, 19}},
     15: {(): {1, 4, 5, 20, 31, 158}, (20,): {1, 3, 6, 7, 8, 11, 12, 14, 15}, (20, 7): {1, 2, 3, 7}},
     17: {(): {1, 4, 5, 24}, (24,): {3, 5, 6}, (24, 3): {1, 2, 3, 5, 6, 7, 9, 10}},
-    23: {(): {1, 4, 5, 30}, (30,): {1, 5, 11, 12, 14, 21, 24, 26, 27, 28, 29, 30, 31}},
+    23: {(): {1, 4, 5, 30}, (30,): {1, 5, 11, 12, 14, 20, 21, 24, 26, 27, 28, 29, 30, 31}},
     101: {(): {1, 4, 5, 114}, (114,): {1, 2, 3, 4}},
     132: {(): {1, 4, 5, 31, 133, 140, 147, 148}, (140,): {1, 2}, (140, 2): {1, 3, 4, 6, 7}},
 }
@@ -124,6 +124,12 @@ def media(items):
             for item in map(fields, items)]
 
 
+def subagent(message):
+    spec, result = child(message, 4), child(message, 5)
+    return {"type": text(spec, 1), "role": text(spec, 2), "conversation_id": text(result, 1),
+            "running": bool(integer(message, 8)), "killed": bool(integer(message, 6))}
+
+
 def decode(row):
     """Select content by type. Never serialize a whole message or provider metadata."""
     kind = row["step_type"]
@@ -154,7 +160,10 @@ def decode(row):
             error = child(payload, 24, 3)
             step["error"] = text(error, 1) or text(error, 2)
         case 23:
-            step["text"] = text(child(payload, 30), 5)
+            checkpoint = child(payload, 30)
+            step["text"] = text(checkpoint, 5)
+            if 20 in checkpoint:  # Since 2026-12-25: the subagents started so far.
+                step["subagents"] = [subagent(fields(item)) for item in checkpoint[20]]
         case 101:
             message = child(payload, 114)
             step["text"] = text(message, 1)

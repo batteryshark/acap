@@ -132,7 +132,9 @@ def scan(db, name, path, scope):
 
     records = readers.read(name, path, scope, counts, prior)
     result = archive.capture(db, name, records, counts, location=str(path))
-    gaps = sum(n for key, n in counts.items() if key not in {"sessions", "excluded_sessions"})
+    # "new: ..." names a record that is also counted as unreadable or unknown_field.
+    gaps = sum(n for key, n in counts.items()
+               if key not in {"sessions", "excluded_sessions"} and not key.startswith("new: "))
     print(json.dumps({"source": name, **result, "gaps": gaps}), flush=True)
     if gaps and not scope.all_work:  # There, acap check decides.
         print(f"acap: {name} saved with gaps; see counts for held or unsupported records", file=sys.stderr)

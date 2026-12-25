@@ -1,0 +1,28 @@
+{
+  "about": "Replies and compactions name the login they used: credentialID. It identifies an account, not the work, so it is left out.",
+  "version": "2.6.5",
+  "store": {"opencode.db": {
+    "project": [{"id": "p", "worktree": "$WORK", "name": "demo", "vcs": "git", "time_created": 1}],
+    "session_v2": [{"id": "ses_1", "project_id": "p", "directory": "$WORK", "path": "", "workspace_id": null, "parent_id": null,
+      "fork_session_id": null, "title": "Login", "version": "2.6.5", "agent": "build", "model": null, "time_created": 1}],
+    "session_message": [
+      {"id": "msg_1", "session_id": "ses_1", "type": "assistant", "seq": 1, "time_created": 1, "data": {
+        "time": {"created": 1, "firstToken": 1}, "agent": "build", "model": {"id": "m", "providerID": "local", "variant": "high"},
+        "credentialID": "FORBIDDEN", "content": [], "snapshot": {"start": "abc"}}},
+      {"id": "msg_2", "session_id": "ses_1", "type": "compaction", "seq": 2, "time_created": 2, "data": {
+        "time": {"created": 2}, "status": "completed", "reason": "auto", "model": {"id": "m", "providerID": "local"},
+        "credentialID": "FORBIDDEN", "summary": "So far", "cost": 0,
+        "tokens": {"input": 1, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}}}
+    ],
+    "session_part": [
+      {"message_id": "msg_1", "session_id": "ses_1", "ordinal": 0, "type": "text", "call_id": null, "time_created": 1, "data": {"type": "text", "text": "Done"}}
+    ]
+  }},
+  "saves": [
+    ["project", {}],
+    ["session", {"title": "Login"}],
+    ["message", {"payload": {"agent": "build"}}],
+    ["message", {"payload": {"text": "Done"}}],
+    ["compaction", {"payload": {"summary": "So far"}}]
+  ]
+}

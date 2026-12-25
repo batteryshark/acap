@@ -245,25 +245,18 @@ class Codex(unittest.TestCase):
         self.assertEqual(self.counts, {"sessions": 1, "unknown_location": 1})
         self.assertEqual(self.data("metadata")[0]["payload"]["cwd"], str(self.work))
 
-    def test_old_state_memory_and_missing_rollout(self):
-        (self.home / "sqlite").mkdir()
-        state = self.store("sqlite/state_5.sqlite", """
+    def test_missing_rollout_holds_its_memory(self):
+        state = self.store("state_5.sqlite", """
             CREATE TABLE threads(id PRIMARY KEY, cwd);
             CREATE TABLE stage1_outputs(thread_id PRIMARY KEY, raw_memory, rollout_summary);
-            INSERT INTO stage1_outputs VALUES('old','notes','summary'),('missing','FORBIDDEN','FORBIDDEN');
-            CREATE TABLE thread_goals(thread_id PRIMARY KEY, objective, status);
-            INSERT INTO thread_goals VALUES('old','write tests','paused');
+            INSERT INTO stage1_outputs VALUES('here','notes','summary'),('missing','FORBIDDEN','FORBIDDEN');
         """)
-        state.executemany("INSERT INTO threads VALUES(?,?)", [(s, str(self.work)) for s in ("old", "missing")])
+        state.executemany("INSERT INTO threads VALUES(?,?)", [(s, str(self.work)) for s in ("here", "missing")])
         state.commit()
-        old = self.rollout("old")
-        old.write_text(lines([{"id": "old", "timestamp": "earlier"}, {"type": "message", "role": "user",
-                                                                      "content": "eligible"}]))
+        self.rollout("here")
         self.scan()
         self.assertEqual(self.counts["missing_rollout"], 1)
-        self.assertEqual(self.data("goal")[0]["objective"], "write tests")
         self.assertEqual(self.data("memory")[0]["raw_memory"], "notes")
-        self.assertEqual(self.data("session")[0]["directory"], str(self.work))
 
     def test_future_store_and_rollout_do_not_look_absent(self):
         self.rollout("lead", message("visible"))
@@ -328,14 +321,9 @@ class Codex(unittest.TestCase):
         self.assertIn("kept", repr(self.data("tool_result")))
         self.assertNotIn("FORBIDDEN", repr(self.data("tool_result")))
 
-    def test_all_work_masks_credentials_and_accepts_live_event_types(self):
+    def test_all_work_masks_credentials(self):
         self.scope = Scope(None, [], all_work=True)
         self.rollout("live",
-            record("response_item", type="additional_tools", id="at1", role="developer", tools=[]),
-            record("response_item", type="configuration_update", reasoning={"effort": "high"}),
-            record("event_msg", type="raw_response_completed", response={"raw": "FORBIDDEN"}),
-            record("event_msg", type="item_completed", item={"type": "Extension", "id": "e1", "kind": "web.search"}),
-            record("event_msg", type="item_completed", item={"type": "ImageView", "id": "i1", "path": "/tmp/a.png"}),
             record("response_item", type="function_call", call_id="c1", name="shell", arguments='{"cmd":"echo API_KEY=FORBIDDEN"}'),
             record("response_item", type="function_call_output", call_id="c1", output="done"))
         self.scan()

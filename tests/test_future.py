@@ -206,6 +206,44 @@ class Future(unittest.TestCase):
         self.assertEqual((kind, rev, data["payload"]["text"]), ("message", 2, "KEEP 0"))
         self.assertNotIn("not_understood", data)
 
+    def test_a_note_ends_with_its_cause(self):
+        note = "note: claude-cli: 1 verdict saved as found; this version can't read them yet\n"
+        said = {"type": "user", "message": {"role": "user", "content": "KEEP 0"}}
+        path = self.claude(said, {"type": "verdict", "body": "KEEP 1"})
+        self.capture("claude-cli", path)
+        self.assertEqual(self.check("claude-cli", path), (0, note))
+        with patch.dict(claude.NOT_SAVED, verdict="we decided to leave it out"):
+            self.capture("claude-cli", path)
+            self.assertEqual(self.check("claude-cli", path), (0, ""))
+        self.capture("claude-cli", path)
+        self.assertEqual(self.check("claude-cli", path), (0, note))
+        self.claude(said)  # The original is gone. Nobody can learn from it any more.
+        self.capture("claude-cli", path)
+        self.assertEqual(self.check("claude-cli", path), (0, ""))
+        self.assertIn("KEEP 1", json.dumps(self.rows()))
+
+    def test_a_line_broken_by_a_crash(self):
+        half = '{"type":"user","password":"FORBIDDEN","text":"KEEP half' + "\n"
+        path = self.claude({"type": "user", "message": {"role": "user", "content": "KEEP 0"}})
+        file = path / "-work/lead.jsonl"
+        good = file.read_text()
+        for text, notes in ((good + half, 0), (good + half + half, 1), (good + half + half + good.replace("u0", "u1"), 0)):
+            file.write_text(text)
+            self.capture("claude-cli", path)
+            code, out = self.check("claude-cli", path)
+            self.assertEqual((code, out.count("note: ")), (0, notes), out)
+            self.assertIn("KEEP half", json.dumps(self.rows()))
+        path = self.home / ".codex"
+        sid = "aaaaaaaa-0000-4000-8000-000000000001"
+        file = path / f"sessions/rollout-2026-12-22T00-00-00-{sid}.jsonl"
+        file.parent.mkdir(parents=True)
+        rows = [json.dumps({"type": t, "payload": p}) + "\n" for t, p in (
+            ("session_meta", {"id": sid, "cwd": str(self.work)}), ("event_msg", {"type": "user_message", "message": "KEEP 1"}))]
+        file.write_text(rows[0] + half + rows[1])
+        self.capture("codex-cli", path)
+        self.assertEqual(self.check("codex-cli", path), (0, ""))
+        self.assertEqual(json.dumps(self.rows()).count("KEEP half"), 3)
+
     def test_the_check_notices_what_a_reader_does_not(self):
         turn = {"agent": "build", "model": MODEL, "content": []}
         path = self.opencode(("assistant", turn), ("assistant", {**turn, "credentialID": "FORBIDDEN"}),

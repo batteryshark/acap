@@ -1,0 +1,31 @@
+{
+  "about": "New row types: the model's tools and settings, and items for a viewed image and a web search. The accounts in the header are left out.",
+  "version": "0.178.0",
+  "store": {
+    "sessions/2026/12/17/rollout-2026-12-17T10-00-00-aaaaaaaa-0000-7000-8000-000000000002.jsonl": [
+      {"timestamp": "2026-12-17T10:00:00Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "aaaaaaaa-0000-7000-8000-000000000002",
+        "session_id": "aaaaaaaa-0000-7000-8000-000000000002", "timestamp": "2026-12-17T10:00:00Z", "cwd": "$WORK", "runtime_workspace_roots": ["$WORK"],
+        "originator": "codex_cli_rs", "cli_version": "0.178.0", "source": "cli", "thread_source": "user", "model_provider": "local", "history_mode": "full",
+        "account_scoped": true, "creator_account_id": "FORBIDDEN", "creator_user_id": "FORBIDDEN"}},
+      {"timestamp": "2026-12-17T10:00:01Z", "ordinal": 1, "type": "response_item", "payload": {"type": "additional_tools", "id": "a1", "role": "developer", "tools": []}},
+      {"timestamp": "2026-12-17T10:00:02Z", "ordinal": 2, "type": "response_item", "payload": {"type": "configuration_update", "reasoning": {"effort": "high"}}},
+      {"timestamp": "2026-12-17T10:00:03Z", "ordinal": 3, "type": "event_msg", "payload": {"type": "raw_response_completed", "response_id": "r1",
+        "token_usage": {"input_tokens": 9}, "response": {"raw": "FORBIDDEN"}}},
+      {"timestamp": "2026-12-17T10:00:04Z", "ordinal": 4, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "aaaaaaaa-0000-7000-8000-000000000002",
+        "turn_id": "t1", "item": {"type": "ImageView", "id": "i1", "path": "$WORK/a.png"}, "started_at_ms": 1, "completed_at_ms": 2}},
+      {"timestamp": "2026-12-17T10:00:05Z", "ordinal": 5, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "aaaaaaaa-0000-7000-8000-000000000002",
+        "turn_id": "t1", "item": {"type": "Extension", "id": "i2", "kind": "web.search", "query": "sqlite wal", "action": {"type": "search", "query": "sqlite wal"}, "results": []},
+        "started_at_ms": 1, "completed_at_ms": 2}},
+      {"timestamp": "2026-12-17T10:00:06Z", "ordinal": 6, "type": "response_item", "metadata": {"k": "v"}, "payload": {"type": "message", "id": "i3", "role": "assistant",
+        "content": [{"type": "output_text", "text": "Found it"}]}}
+    ]
+  },
+  "saves": [
+    ["session", {"cli_version": "0.178.0", "runtime_workspace_roots": ["$WORK"]}],
+    ["metadata", {"payload": {"type": "additional_tools"}}],
+    ["metadata", {"payload": {"reasoning": {"effort": "high"}}}],
+    ["metadata", {"payload": {"type": "ImageView", "path": "$WORK/a.png"}}],
+    ["metadata", {"payload": {"type": "Extension", "query": "sqlite wal"}}],
+    ["message", {"payload": {"content": [{"text": "Found it"}]}}]
+  ]
+}

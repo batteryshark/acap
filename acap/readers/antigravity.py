@@ -456,6 +456,8 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
         calls = step.pop("calls", [])
         summary = step.pop("thinking_summary", "")
         thinking = step.pop("thinking", "")
+        if "subagents" in step and not scope.all_work:  # One outside the scope mustn't hold the summary.
+            step["subagents"] = [s for s in step["subagents"] if s["conversation_id"] in allowed]
         if not scope.all_work and untrusted_parent and kind in (14, 23, 101):
             counts["relay"] += 1
             return

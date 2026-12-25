@@ -18,8 +18,8 @@ import re
 from typing import Iterator
 
 from ..archive import Event
-from ..scope import Scope, hold, mask_credentials, screened, unread, withhold
-from .streams import json_rows, linked, native_bytes, store_files
+from ..scope import Scope, damaged, hold, mask_credentials, screened, unread, withhold
+from .streams import BROKEN, json_rows, linked, native_bytes, store_files
 
 
 # Rows that are left out on purpose, and why. acap check lists them with --known.
@@ -638,7 +638,12 @@ def conversation(log, parent, scope, allowed, tasks, counts, used):
 
     # The admission pass already charged malformed lines to this scan.
     reread = Counter()
-    for number, row in json_rows(log.path, reread, verify=log.blocks):
+    broken, last = {}, 0
+    for number, row in json_rows(log.path, reread, verify=log.blocks, broken=scope.all_work):
+        if BROKEN in row:
+            broken[number] = row[BROKEN]
+            continue
+        last = number
         item, slot, detail = f"line:{number}", "", pick(row, DETAIL)
         if identifier(row.get("uuid")):
             item = row["uuid"]
@@ -687,6 +692,8 @@ def conversation(log, parent, scope, allowed, tasks, counts, used):
                     continue
                 kind, data = "unknown", {**pick(detail, "type timestamp"), "not_understood": {"withheld": reason}}
             yield Event(sid, item, ordinal, kind, number, data, slot)
+    for number, data in damaged(broken, last):
+        yield Event(sid, f"line:{number}", 0, "unknown", number, data)
     for key in ("changed_during_scan", "unreadable_stream", "unsafe_file"):
         if reread[key]:
             counts[key] += reread[key]

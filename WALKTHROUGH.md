@@ -255,14 +255,17 @@ module headers describe evidence, not a version allowlist.
 - Antigravity checks each step's format, including implicit format 0.
   A matching log cannot override an unsupported database step.
 
-Keep the old fixture when adding a layout. Exercise both together, check
-which evidence was held, then repeat unchanged. Update the evidence date
-with the native sample. An entirely new location can still evade discovery.
+One reader per harness reads every format so far. A dated sample of each, such
+as `tests/formats/opencode-20261222.json`, keeps the old ones working. To add
+a format, [drop in a file](tests/test_formats.py). An entirely new location can
+still evade discovery.
 
 [`acap check`](acap/check.py) finds what a reader doesn't notice. It lists each
 source in a few lines of its own, down to one key per record, and names the
 kinds that have no counterpart in the archive. Give a new exception a reason
-there. [These tests](tests/test_future.py) feed all four readers formats that
+there. A `note:` line names something the last capture saved without
+understanding it. It ends once the reader knows it, leaves it out on purpose, or
+the original is gone. [These tests](tests/test_future.py) feed all four readers formats that
 don't exist yet.
 
 ## Where to start in the code
