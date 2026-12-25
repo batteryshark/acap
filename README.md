@@ -105,6 +105,11 @@ archive, `saved` counts new revisions, and `gaps` flags evidence ACap
 couldn't capture. An unchanged second pass should save zero revisions.
 **Exit 3 means the scan finished with gaps.** Look at `counts` to see why.
 
+On Linux with `all_work = true`, run `acap check` after the capture instead.
+It counts the records in each source with its own code and looks for them in
+the archive. No output and exit 0 mean nothing is missing. Exit 3 comes with
+one line per problem. `--known` lists what is left out on purpose, and why.
+
 For daily capture, run `python -m acap --config work.toml run` in the foreground.
 It scans immediately, then waits 24 hours between passes. Anything the
 agent creates and discards between scans can be lost.

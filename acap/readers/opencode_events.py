@@ -2,13 +2,17 @@
 import re
 
 
+class NewFields(ValueError):
+    """A record we can read, with fields we don't know: (object, names)."""
+
+
 def _check(obj, optional=(), **required):
     if not isinstance(obj, dict) or any(
         not isinstance(obj.get(key), cls) for key, cls in required.items()
     ):
         raise ValueError("malformed OpenCode record")
-    if obj.keys() - required.keys() - set(optional):
-        raise ValueError("unsupported OpenCode field")
+    if new := obj.keys() - required.keys() - set(optional):
+        raise NewFields(obj, new)
 
 
 def _time(value, *optional):
@@ -119,7 +123,7 @@ def _tool(data):
     _check(data, ("executed", "native"), type=str, id=str, name=str, time=dict, state=dict)
     if not data["id"] or not data["name"]:
         raise ValueError("missing tool identity")
-    state = data["state"].copy()
+    state = data["state"]
     if not isinstance(state.get("metadata", {}), dict):
         raise ValueError("malformed tool metadata")
     match state.get("status"):
@@ -131,7 +135,7 @@ def _tool(data):
             _check(state, ("metadata",), status=str, input=dict, content=list)
         case "error":
             _check(state, ("metadata", "content"), status=str, input=dict, error=dict)
-            state["error"] = _error(state["error"])
+            state = {**state, "error": _error(state["error"])}
         case _:
             raise ValueError("unsupported tool state")
     if "content" in state:
@@ -146,14 +150,14 @@ def _tool(data):
                 case _:
                     raise ValueError("unsupported tool output")
 
+    _time(data["time"], "ran", "completed")
+    time, state = data["time"].copy(), state.copy()
     identity = {"type": "tool", "id": data["id"], "name": data["name"]}
     call = {**identity, "input": state.pop("input")}
     if "executed" in data:
         if not isinstance(data["executed"], bool):
             raise ValueError("malformed tool execution flag")
         call["executed"] = data["executed"]
-    time = data["time"].copy()
-    _time(time, "ran", "completed")
     if state["status"] == "streaming":
         yield "tool_call", {**call, **state, "time": time}
         return
@@ -177,3 +181,15 @@ def decode(table: str, kind: str, data: dict):
             raise ValueError("unsupported OpenCode part")
     else:
         raise ValueError("unexpected OpenCode row type")
+
+
+def read(table, kind, data):
+    """Return the events and the fields this version doesn't know. Those never cost the record."""
+    unknown = {}
+    while True:
+        try:
+            return list(decode(table, kind, data)), unknown
+        except NewFields as exc:
+            obj, names = exc.args
+            for name in sorted(names):
+                unknown[f"{name}#{len(unknown)}" if name in unknown else name] = obj.pop(name)

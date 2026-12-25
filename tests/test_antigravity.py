@@ -218,7 +218,7 @@ class Antigravity(unittest.TestCase):
         with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
             self.assertEqual(db.execute("""
                 SELECT kind,seq,json_extract(data,'$.payload.text') FROM latest WHERE seq>=0 ORDER BY seq
-            """).fetchall(), [("error", 3, None), ("message", 4, "café")])
+            """).fetchall(), [("unknown", n, None) for n in range(3)] + [("error", 3, None), ("message", 4, "café")])
 
     def test_format_is_per_step_even_if_a_log_mirrors_it(self):
         fixture(self.app, self.work)

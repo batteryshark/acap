@@ -10,7 +10,7 @@ import sys
 import time
 import tomllib
 
-from . import __version__, archive, readers
+from . import __version__, archive, check, readers
 from .scope import Scope
 
 
@@ -26,7 +26,8 @@ def command_line():
     commands.add_parser(
         "capture", help="save new and revised records once",
         description="Save eligible sessions from the configured stores. Exit 3 means the scan "
-                    "finished with gaps; check counts in the JSON receipt.",
+                    "finished with gaps; check counts in the JSON receipt. With all_work = true a "
+                    "finished scan exits 0. Run acap check after it.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Example work.toml:
   archive = "~/.local/share/acap"
@@ -51,6 +52,14 @@ Available sources:
                      help="hours between captures (default: 24)")
     commands.add_parser("status", help="show the last scan and coverage counts per source",
                         epilog="Example: acap status")
+    compare = commands.add_parser(
+        "check", help="compare the archive with what each source holds",
+        description="Count the records in each source and look for them in the archive. Prints one line per "
+                    "problem and exits 3, or prints nothing and exits 0. Needs all_work = true: under "
+                    "roots or exclude, records are missing on purpose. Lines starting with 'note' are not "
+                    "problems: that content is saved, but this version doesn't know its format yet.",
+        epilog="Example: acap check --known")
+    compare.add_argument("--known", action="store_true", help="also list what is left out on purpose, and why")
     snap = commands.add_parser("snapshot", help="save a verified, standalone SQLite copy",
                                epilog="Example: acap snapshot ~/backups/acap-today")
     snap.add_argument("directory", type=Path, help="fresh private destination")
@@ -125,7 +134,7 @@ def scan(db, name, path, scope):
     result = archive.capture(db, name, records, counts, location=str(path))
     gaps = sum(n for key, n in counts.items() if key not in {"sessions", "excluded_sessions"})
     print(json.dumps({"source": name, **result, "gaps": gaps}), flush=True)
-    if gaps:
+    if gaps and not scope.all_work:  # There, acap check decides.
         print(f"acap: {name} saved with gaps; see counts for held or unsupported records", file=sys.stderr)
         return 3
     return 0
@@ -162,6 +171,10 @@ def run(args):
                   external_tools=config.get("external_tools", False),
                   stub_media=config.get("stub_media", False))
     paths = sources(config)
+    if args.action == "check":
+        if not scope.all_work:
+            raise ValueError("check needs all_work = true; under roots or exclude, records are missing on purpose")
+        return check.run(directory, paths, args.known)
     results = []
     with archive.writer(directory) as db:
         for name, path in paths.items():

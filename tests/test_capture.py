@@ -117,17 +117,16 @@ exclude = ["{self.private.as_posix()}"]
         self.db.execute("UPDATE session_part SET data=?", (json.dumps(self.tool),))
         for i,name in enumerate(("openchamber_secret", "read"), 1):
             other = dict(self.tool, id=f"call_{i+1}", name=name)
-            other["state"] = dict(self.tool["state"], input={"path": "FORBIDDEN"})
+            other["state"] = dict(self.tool["state"], input={"path": "FORBIDDEN" if name != "read" else "kept"})
             if name == "read":
                 other["state"]["metadata"] = {"encrypted_content":"FORBIDDEN"}
             self.db.execute("INSERT INTO session_part VALUES('worker2','worker',?,'tool',?,?,3)",
                             (i,other["id"],json.dumps(other)))
-        result = self.run_cli("capture", status=3)
-        self.assertEqual(result["counts"], {"sessions": 3, "masked_tool": 1, "masked_message": 1,
-                                            "credential": 1, "opaque": 1})
+        result = self.run_cli("capture")
+        self.assertEqual(result["counts"], {"sessions": 3, "masked_tool": 2, "masked_message": 1, "credential": 1})
         with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
             rows = list(db.execute("SELECT data FROM latest WHERE kind LIKE 'tool_%'"))
-            self.assertEqual(len(rows), 2)
+            self.assertEqual(len(rows), 4)  # The one with encrypted content is saved without it.
             self.assertIn("/etc/os-release", repr(rows))
             self.assertIn("ses_unrelated", repr(rows))
             self.assertIn("Done", repr(rows))
@@ -136,7 +135,7 @@ exclude = ["{self.private.as_posix()}"]
             self.assertIn("credential_masked", stored)
             self.assertNotIn("ORBIDDEN", stored)
             self.assertNotIn("with spaces", stored)
-        self.assertEqual(self.run_cli("capture", status=3)["saved"], 0)
+        self.assertEqual(self.run_cli("capture")["saved"], 0)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux desktop policy")
     def test_all_work_keeps_a_prompt_and_title_that_mention_a_credential(self):
@@ -146,7 +145,7 @@ exclude = ["{self.private.as_posix()}"]
         text = b"harmless\napi_key = settings.api_key\npassword=FORBIDDEN\n"
         self.message("titled", 1, "user", {"text": "Look at this file", "files": [
             {"mime": "text/plain", "name": "a.py", "source": {"type": "inline"}, "data": base64.b64encode(text).decode()}]})
-        self.assertEqual(self.run_cli("capture", status=3)["counts"], {"sessions": 3, "masked_message": 2})
+        self.assertEqual(self.run_cli("capture")["counts"], {"sessions": 3, "masked_message": 2})
         with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
             self.assertNotIn("FORBIDDEN", repr(list(db.iterdump())))
             session, = db.execute("SELECT data FROM latest WHERE kind='session' AND session_id='titled'").fetchone()
@@ -426,7 +425,7 @@ opencode = "{self.source.as_posix()}"
             '{"type":"text","text":"FORBIDDEN"}',3)""")
         result = self.run_cli("capture", status=3)
         self.assertEqual(result["gaps"], 4)
-        self.assertEqual(result["saved"], 8)
+        self.assertEqual(result["saved"], 9)  # One is a note that lead5 couldn't be read, without its content.
         self.assertEqual(result["counts"]["location"], 1)
         contents = (self.store / "archive.sqlite").read_bytes()
         self.assertIn(b"allowed", contents)

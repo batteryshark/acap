@@ -42,6 +42,11 @@ provider data. They can't reliably identify secrets in arbitrary text,
 binary attachments or encoded output. A scan with zero reported gaps
 isn't a guarantee that the result is safe to share.
 
+When a harness starts using a format ACap doesn't know, the rest of the record
+is still saved. With `roots` or `exclude`, only the names of the unknown parts
+are kept with it. With `all_work = true` their content is kept too, after
+masking credentials and taking out encrypted reasoning and provider data.
+
 Changing the rules affects future captures. It **doesn't remove old
 revisions**. If two sets of work must never travel together, give them
 separate archives from the start.

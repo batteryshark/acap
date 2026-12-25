@@ -2,6 +2,7 @@
 import base64
 from copy import copy
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -159,7 +160,11 @@ def attached_text(value):
     """The text of an inline user file. OpenCode puts its bytes in a base64 field. None for anything else."""
     if (isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json"))
             and "data" in value and isinstance(value.get("source"), dict)):
-        return base64.b64decode(value["data"], validate=True).decode()
+        raw = base64.b64decode(value["data"], validate=True)
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
     return None
 
 
@@ -184,13 +189,74 @@ def mask_credentials(value):
         result = {}
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
-            result[key] = None if name in SECRET_FIELDS and field else mask_credentials(field)
-        if (text := attached_text(value)) is not None:
-            result["data"] = base64.b64encode(mask_credentials(text).encode()).decode("ascii")
+            result[SECRET.sub("[credential masked]", key)] = (
+                None if name in SECRET_FIELDS and field else mask_credentials(field))
+        try:
+            text = attached_text(value)
+        except (ValueError, TypeError):
+            text = None
+        if text is not None and (masked := mask_credentials(text)) != text:
+            result["data"] = base64.b64encode(masked.encode()).decode("ascii")
         return result
     if isinstance(value, list):
         return [mask_credentials(field) for field in value]
     return value
+
+
+# Encrypted or raw reasoning and the provider's own replay data. Unreadable, or not part of the visible work.
+OPAQUE = {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature", "encryptedcontent",
+          "rawreasoning", "providerreplay", "thoughtsignature", "encryptedreasoning", "rawresponse"}
+# The same under names that are ordinary words elsewhere, such as in a tool's input.
+_PROVIDER = OPAQUE | {"native", "signature", "rawcontent", "replacementhistory", "wiretoolinputs", "credentialid",
+                      "providerdata", "providermetadata", "provideroptions", "providerstate"}
+_HIDDEN_TYPES = {"redacted_thinking", "encrypted_reasoning", "raw_reasoning", "reasoning_text"}
+_ENCODED = re.compile(r"(?!iVBOR|/9j/|R0lGOD|UklGR|JVBER)[A-Za-z0-9+/_-]{200,}={0,2}")  # Not an image or PDF.
+
+
+def withhold(value):
+    """Take provider data out of a value nobody has decoded, and leave the rest."""
+    if isinstance(value, dict):
+        if value.get("type") in _HIDDEN_TYPES:
+            return {"type": value["type"], "withheld": True}
+        return {k: "[opaque data withheld]" if field and k.lower().replace("_", "").replace("-", "") in _PROVIDER
+                else withhold(field) for k, field in value.items()}
+    if isinstance(value, list):
+        return [withhold(field) for field in value]
+    if isinstance(value, bytes):
+        return f"[{len(value)} bytes]"
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, str) and _ENCODED.fullmatch(value):
+        return f"[opaque data withheld, {len(value)} characters]"
+    return value
+
+
+def screened(value, scope, screen):
+    """Return (value, masked, reason to hold it).
+
+    A scoped machine holds the whole record. In all-work mode losing work costs
+    more (D20): take out what the screen objects to and keep the rest.
+    """
+    found = set()
+    while reason := screen(value):
+        if not scope.all_work or reason in found:
+            break
+        found.add(reason)
+        value = mask_credentials(value) if reason == "credential" else withhold(value)
+    masked = "credential" in found
+    if scope.all_work and reason and reason != "credential":
+        # The screen stops at the first thing it finds. A credential can be behind it.
+        clean = mask_credentials(value)
+        masked = masked or clean != value
+        value, reason = clean, "credential" if mask_credentials(clean) != clean else None
+    return value, masked, reason
+
+
+def unread(fields, scope):
+    """What a reader met and doesn't know. Nobody can say what it means, so a scoped machine keeps only the names."""
+    if scope.all_work:
+        return withhold(fields)
+    return sorted(k if re.fullmatch(r"\w{1,40}", k) else "?" for k in fields)
 
 
 SESSION_FIELDS = {"sessionid", "childid", "parentsessionid", "childsessionid",
@@ -294,9 +360,7 @@ def hold(value, scope, allowed, directory=None):
                 return "credential"
             if not scope.all_work and name in SESSION_FIELDS and (not isinstance(field, str) or field not in allowed):
                 return "relay"
-            if name in {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature",
-                        "encryptedcontent", "rawreasoning", "providerreplay", "thoughtsignature",
-                        "encryptedreasoning", "rawresponse"}:
+            if name in OPAQUE:
                 return "opaque"
             if not scope.all_work and name in PATH_FIELDS and field not in (None, "") and not allowed_path(field, scope, directory):
                 return "location"
