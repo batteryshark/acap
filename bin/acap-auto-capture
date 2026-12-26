@@ -1,0 +1,100 @@
+#!/bin/sh
+# Run acap capture (and optional --check). If a new format note or capture error
+# appears, check GitHub main for a newer commit, unpack + repin ~/.local/bin/acap
+# once, and retry once. Never loops; safe offline.
+set -eu
+
+CHECK=0
+if [ "${1:-}" = "--check" ]; then
+  CHECK=1
+  shift
+fi
+
+# Strip a trailing "capture" arg so launchd/systemd units can drop this script
+# in place of `acap` without changing their argument list.
+last=""
+for a in "$@"; do last=$a; done
+if [ "$last" = "capture" ]; then
+  n=$(($# - 1))
+  i=0
+  for a in "$@"; do
+    i=$((i + 1))
+    if [ "$i" -eq 1 ]; then set --; fi
+    if [ "$i" -le "$n" ]; then set -- "$@" "$a"; fi
+  done
+  if [ "$n" -eq 0 ]; then set --; fi
+fi
+
+REPO="${ACAP_REPO:-https://github.com/batteryshark/acap.git}"
+BRANCH="${ACAP_BRANCH:-main}"
+BIN="${ACAP_BIN:-$HOME/.local/bin/acap}"
+OPT_DIR="${ACAP_OPT_DIR:-$HOME/.local/opt/acap}"
+
+run_once() {
+  cap_out=$(mktemp)
+  chk_out=$(mktemp)
+  cap_rc=0
+  "$BIN" "$@" capture >"$cap_out" || cap_rc=$?
+  cat "$cap_out"
+  needs_update=0
+  if [ "$cap_rc" -ne 0 ] || grep -q '"new: ' "$cap_out"; then
+    needs_update=1
+  fi
+  chk_rc=0
+  if [ "$CHECK" -eq 1 ] && [ "$cap_rc" -eq 0 ]; then
+    "$BIN" "$@" check >"$chk_out" || chk_rc=$?
+    cat "$chk_out"
+    if [ "$chk_rc" -ne 0 ] || grep -q '^note:' "$chk_out"; then
+      needs_update=1
+    fi
+  fi
+  rm -f "$cap_out" "$chk_out"
+  if [ "$cap_rc" -ne 0 ]; then
+    last_rc=$cap_rc
+  else
+    last_rc=$chk_rc
+  fi
+}
+
+current_pin() {
+  python3 - "$BIN" <<'PY'
+import os, sys
+p = os.path.realpath(sys.argv[1])
+# .../<sha>/bin/acap -> <sha>
+print(os.path.basename(os.path.dirname(os.path.dirname(p))))
+PY
+}
+
+try_update() {
+  remote_full=$(git ls-remote "$REPO" "refs/heads/$BRANCH" 2>/dev/null | awk 'NR==1 {print $1}') || return 1
+  [ -n "$remote_full" ] || return 1
+  remote_short=$(printf '%s' "$remote_full" | cut -c1-7)
+  cur=$(current_pin 2>/dev/null || true)
+  [ "$remote_short" != "$cur" ] || return 1
+
+  dest="$OPT_DIR/$remote_short"
+  if [ ! -x "$dest/bin/acap" ]; then
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' EXIT
+    git init -q --bare "$stage/repo.git"
+    git -C "$stage/repo.git" fetch -q --depth 1 "$REPO" "$remote_full"
+    mkdir -p "$stage/unpacked"
+    git -C "$stage/repo.git" archive "$remote_full" | tar -x -C "$stage/unpacked"
+    chmod 700 "$stage/unpacked"
+    chmod 755 "$stage/unpacked/bin/acap"
+    mkdir -p "$OPT_DIR"
+    mv "$stage/unpacked" "$dest"
+    rm -rf "$stage"
+    trap - EXIT
+  fi
+  mkdir -p "$(dirname "$BIN")"
+  ln -sfn "$dest/bin/acap" "$BIN"
+  printf 'acap-auto-capture: updated %s -> %s, retrying once\n' "${cur:-unknown}" "$remote_short" >&2
+  return 0
+}
+
+run_once "$@"
+if [ "$needs_update" -eq 1 ] && try_update; then
+  run_once "$@"
+fi
+exit "$last_rc"
