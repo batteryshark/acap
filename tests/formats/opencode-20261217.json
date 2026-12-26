@@ -1,0 +1,40 @@
+{
+  "about": "Parts have a table of their own, session_part. Provider data is called native.",
+  "version": "2.5.1",
+  "store": {"opencode.db": {
+    "project": [{"id": "p", "worktree": "$WORK", "name": "demo", "vcs": "git", "time_created": 1}],
+    "session_v2": [{"id": "ses_1", "project_id": "p", "directory": "$WORK", "path": "", "workspace_id": null, "parent_id": null,
+      "fork_session_id": null, "title": "Part table", "version": "2.5.1", "agent": "build", "model": null, "time_created": 1}],
+    "session_message": [
+      {"id": "msg_1", "session_id": "ses_1", "type": "user", "seq": 1, "time_created": 1, "data": {"time": {"created": 1}, "text": "List the archive"}},
+      {"id": "msg_2", "session_id": "ses_1", "type": "assistant", "seq": 2, "time_created": 2, "data": {
+        "time": {"created": 2, "firstToken": 2, "completed": 5}, "agent": "build", "model": {"id": "m", "providerID": "local", "variant": "high"},
+        "native": {"responseId": "FORBIDDEN"}, "content": [], "finish": "stop"}},
+      {"id": "msg_3", "session_id": "ses_1", "type": "idle", "seq": 3, "time_created": 6, "data": {"time": {"created": 6}, "outcome": "succeeded"}},
+      {"id": "msg_4", "session_id": "ses_1", "type": "compaction", "seq": 4, "time_created": 7, "data": {
+        "time": {"created": 7}, "status": "completed", "reason": "auto", "summary": "One file so far", "metadata": {"keepID": "msg_2"}}}
+    ],
+    "session_part": [
+      {"message_id": "msg_2", "session_id": "ses_1", "ordinal": 0, "type": "reasoning", "call_id": null, "time_created": 2, "data": {
+        "type": "reasoning", "text": "Look inside", "native": {"itemId": "FORBIDDEN", "reasoningEncryptedContent": "FORBIDDEN"}, "time": {"created": 2}}},
+      {"message_id": "msg_2", "session_id": "ses_1", "ordinal": 1, "type": "tool", "call_id": "call_1", "time_created": 3, "data": {
+        "type": "tool", "id": "call_1", "name": "shell", "executed": false, "native": {"itemId": "FORBIDDEN"},
+        "time": {"created": 3, "ran": 3, "completed": 4},
+        "state": {"status": "completed", "input": {"command": "unzip -l demo.zip"}, "metadata": {"exit": 0}, "content": [{"type": "text", "text": "original"}]}}},
+      {"message_id": "msg_2", "session_id": "ses_1", "ordinal": 2, "type": "text", "call_id": null, "time_created": 5, "data": {
+        "type": "text", "text": "One file", "native": {"phase": "final_answer"}}}
+    ]
+  }},
+  "saves": [
+    ["project", {"name": "demo"}],
+    ["session", {"title": "Part table", "directory": "$WORK"}],
+    ["message", {"payload": {"text": "List the archive"}}],
+    ["message", {"payload": {"finish": "stop"}}],
+    ["thinking", {"payload": {"text": "Look inside"}}],
+    ["tool_call", {"call_id": "call_1", "payload": {"input": {"command": "unzip -l demo.zip"}}}],
+    ["tool_result", {"call_id": "call_1", "payload": {"metadata": {"exit": 0}, "content": [{"text": "original"}]}}],
+    ["message", {"payload": {"text": "One file", "phase": "final_answer"}}],
+    ["metadata", {"payload": {"outcome": "succeeded"}}],
+    ["compaction", {"payload": {"summary": "One file so far"}}]
+  ]
+}

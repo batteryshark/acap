@@ -1,0 +1,25 @@
+{
+  "about": "The first format the reader learned, from the Mac and Windows: steps have no step_format column, and the workspace is in field 7 of the metadata. No summary database is needed.",
+  "store": {
+    "conversations/aaaaaaaa-0000-4000-8000-000000000004.db": {
+      "trajectory_metadata_blob": [{"id": "main", "data": {"protobuf": {"7": "file://$WORK"}}}],
+      "steps": [
+        {"idx": 0, "step_type": 14, "status": 3, "step_payload": {"protobuf": {"1": 14, "19": {"2": "Run the checks"}}}},
+        {"idx": 1, "step_type": 15, "status": 3, "step_payload": {"protobuf": {"1": 15, "20": {"8": "Running", "14": "FORBIDDEN",
+          "7": {"1": "c1", "2": "run_command", "3": "{\"CommandLine\": \"make check\"}"}}}}},
+        {"idx": 2, "step_type": 132, "status": 3, "step_payload": {"protobuf": {"1": 132,
+          "5": {"4": {"1": "c1", "2": "run_command", "3": "{\"CommandLine\": \"make check\"}"}}, "140": {"2": {"1": "make: failed"}}}}},
+        {"idx": 3, "step_type": 17, "status": 3, "step_payload": {"protobuf": {"1": 17, "24": {"3": {"2": "Stopped"}}}}}
+      ]
+    }
+  },
+  "saves": [
+    ["project", {}],
+    ["session", {"directory": "$WORK"}],
+    ["message", {"payload": {"text": "Run the checks", "role": "user"}}],
+    ["message", {"payload": {"text": "Running", "role": "assistant"}}],
+    ["tool_call", {"call_id": "c1", "payload": {"input": {"CommandLine": "make check"}}}],
+    ["tool_result", {"call_id": "c1", "payload": {"output": "make: failed"}}],
+    ["error", {"payload": {"error": "Stopped"}}]
+  ]
+}

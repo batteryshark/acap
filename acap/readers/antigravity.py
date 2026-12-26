@@ -5,6 +5,7 @@ Only format 0 (including the older implicit 0) has a verified decoder.
 """
 from collections import Counter
 from contextlib import closing, contextmanager
+from dataclasses import replace
 import base64
 from hashlib import sha256
 import json
@@ -14,7 +15,7 @@ import sqlite3
 
 from ..archive import Event
 from ..private import single_file
-from ..scope import Scope, hold, local_path, mask_credentials
+from ..scope import Scope, hold, local_path, screened, unread, withhold
 from . import antigravity_trajectory
 from .streams import json_rows, native_bytes
 
@@ -28,8 +29,16 @@ EVENTS = {14: "message", 15: "message", 17: "error", 23: "compaction", 101: "ins
 MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".wav", ".mp3",
          ".ogg", ".m4a", ".flac", ".mp4", ".webm", ".mov"}
 BAD_DATA = (ValueError, TypeError, AttributeError, KeyError, RecursionError)
+LOG_FIELDS = set("""step_index type source status created_at content error error_code exit_code thinking thinking_summary
+    tool_calls media model input_tokens output_tokens cache_read_tokens response_id truncated_fields call_id
+    conversation_id sender recipient source_session_id source_conversation_id agent_id
+    hideFromUser hide_from_user hidden""".split())
 SUMMARY = ("conversation_id", "workspace_uris", "project_id", "parent_conversation_id",
            "agent_name", "title", "created_time", "nesting_depth", "step_count")
+
+
+class Unsupported(ValueError):
+    """A step we can't decode. Holds the name of its count."""
 
 
 def safe(path):
@@ -137,7 +146,10 @@ def locations(path, scope, counts):
             else:
                 allowed[sid] = paths
         except (*BAD_DATA, RuntimeError, OSError, sqlite3.Error):
-            counts["unknown_location"] += 1
+            if scope.all_work:
+                allowed[sid] = []
+            else:
+                counts["unknown_location"] += 1
     return rows, allowed
 
 
@@ -181,7 +193,7 @@ def logs(brain, counts):
                 return
 
 
-def ordered_logs(brain, counts):
+def ordered_logs(brain, counts, stray):
     # Parallel tools in Desktop sometimes finish in the opposite order.
     # One record of lookahead repairs adjacent swaps without buffering a lead.
     pending = None
@@ -189,6 +201,7 @@ def ordered_logs(brain, counts):
         idx = obj.get("step_index")
         if type(idx) is not int or not 0 <= idx < 2**63:
             counts["invalid_log_index"] += 1
+            stray.append(obj)
             continue
         if pending is None:
             pending = obj
@@ -201,8 +214,11 @@ def ordered_logs(brain, counts):
         yield pending
 
 
-def pairs(db, brain, counts):
-    """Streaming outer join. A DB-only row (notably error 17) is normal."""
+def pairs(db, brain, counts, stray):
+    """Streaming outer join. A DB-only row (notably error 17) is normal.
+
+    Log rows without a position of their own go to stray.
+    """
     rows = iter(())
     if db is not None:
         columns = {r[1] for r in db.execute("PRAGMA table_info(steps)")}
@@ -216,10 +232,11 @@ def pairs(db, brain, counts):
     row = next(rows, None)
     last = -1
     try:
-        for obj in ordered_logs(brain, counts):
+        for obj in ordered_logs(brain, counts, stray):
             idx = obj["step_index"]
             if idx <= last:
                 counts["invalid_log_index"] += 1
+                stray.append(obj)
                 continue
             last = idx
             while row and row["idx"] < idx:
@@ -238,18 +255,16 @@ def pairs(db, brain, counts):
         row = next(rows, None)
 
 
-def decode(row, log, counts):
+def decode(row, log, counts, scope):
+    """Return (data, step), None for a hidden step, or raise Unsupported."""
     kind = row["step_type"] if row else TYPES.get(log.get("type"))
     if row and row.get("step_format", 0) != 0:
-        counts["unsupported_step_format"] += 1
-        return
+        raise Unsupported("unsupported_step_format")
     if kind not in EVENTS:
-        counts["unsupported_step"] += 1
-        return
+        raise Unsupported("unsupported_step")
     if row and row.get("has_subtrajectory"):
-        counts["unsupported_subtrajectory"] += 1
-        return
-    if log and any(log.get(k) for k in ("hideFromUser", "hide_from_user", "hidden")):
+        raise Unsupported("unsupported_subtrajectory")
+    if not scope.all_work and log and any(log.get(k) for k in ("hideFromUser", "hide_from_user", "hidden")):
         counts["hidden"] += 1
         return
     if log and TYPES.get(log.get("type")) != kind:
@@ -257,6 +272,8 @@ def decode(row, log, counts):
         log = None
     data = {"step_type": kind, "origin": "database" if row else "log"}
     step = antigravity_trajectory.decode(row) if row else {}
+    if step.pop("unfinished", False) and not scope.all_work:
+        raise ValueError
     for key in ("created_ns", "completed_ns"):
         if key in step:
             data[key] = step.pop(key)
@@ -355,7 +372,8 @@ def attachments(brain, idx, media, scope, allowed, counts):
             seen.add(name)
             if ".." in relative.parts or not isinstance(ref["mime_type"] or "", str):
                 raise ValueError
-            if reason := screen([name, ref["mime_type"]], scope, allowed, allowed[brain.name][0]):
+            if not scope.all_work and (
+                    reason := screen([name, ref["mime_type"]], scope, allowed, allowed[brain.name][0])):
                 counts[reason] += 1
                 continue
             if path.suffix.lower() not in MEDIA or not safe(path).is_file():
@@ -379,7 +397,7 @@ def events(sid, idx, data, step, calls, summary, thinking, media):
         if thinking and summary and summary != thinking:
             payload["summary"] = summary
         yield Event(sid, str(idx), -2, "thinking", idx, {**data, "payload": payload})
-    if kind != 15 or step.get("text") or (media and not calls):
+    if kind != 15 or step.get("text") or not (calls or thinking or summary):
         if kind in (14, 15):
             step["role"] = "user" if kind == 14 else "assistant"
         yield Event(sid, str(idx), -1, EVENTS[kind], idx, {**data, "payload": step})
@@ -392,90 +410,153 @@ def events(sid, idx, data, step, calls, summary, thinking, media):
         yield Event(sid, str(idx), n, "tool_call", idx, {**data, "call_id": cid, "payload": call})
 
 
+def raw_step(sid, idx, row, log, scope, allowed, directory, counts):
+    """A step in a new format: its readable fields, marked as not understood."""
+    kind = row["step_type"] if row else log.get("type")
+    raw = {}
+    if row:
+        skip = antigravity_trajectory.SIGNATURE if kind == 15 else ()
+        raw = {k: antigravity_trajectory.readable(v, skip if k == "step_payload" else ()) for k, v in row.items()
+               if k not in ("idx", "step_type")}
+    if log:
+        raw["log"] = log
+    raw, _, reason = screened(withhold(raw), scope, lambda v: screen(v, scope, allowed, directory))
+    if reason and (scope.all_work or reason in ("relay", "location")):
+        counts[reason] += 1
+        if not scope.all_work:
+            return
+        raw = {"withheld": reason}
+    yield Event(sid, str(idx), -1, "unknown", idx, {"step_type": kind, "not_understood": unread(raw, scope)})
+
+
 def conversation(db, brain, scope, allowed, counts, untrusted_parent):
     sid = brain.name
-    directory = allowed[sid][0]
-    pending = {}
-    implicit = None
-    for idx, row, log in pairs(db, brain, counts):
+    directory = allowed[sid][0] if allowed[sid] else None
+    pending, stray = {}, []
+    state = {"implicit": None}
+
+    def one(idx, row, log, stray=False):
+        if (row and row["step_type"] == 15) or (log and log.get("type") == "PLANNER_RESPONSE"):
+            state["implicit"] = None
+        if log:
+            if log.get("conversation_id", sid) != sid and not scope.all_work:
+                counts["conflicting_id"] += 1
+                return
+            refs = {k: log[k] for k in ("sender", "recipient", "source_session_id",
+                                        "source_conversation_id", "agent_id") if k in log}
+            if not scope.all_work and (reason := screen(refs, scope, allowed, directory)):
+                counts[reason] += 1
+                return
+        decoded = decode(row, log, counts, scope)
+        if not decoded:
+            return
+        data, step = decoded
+        kind = data["step_type"]
+        media = step.pop("media", [])
+        calls = step.pop("calls", [])
+        summary = step.pop("thinking_summary", "")
+        thinking = step.pop("thinking", "")
+        if "subagents" in step and not scope.all_work:  # One outside the scope mustn't hold the summary.
+            step["subagents"] = [s for s in step["subagents"] if s["conversation_id"] in allowed]
+        if not scope.all_work and untrusted_parent and kind in (14, 23, 101):
+            counts["relay"] += 1
+            return
+        if kind == 132:
+            cid = step.pop("call_id") or state["implicit"]
+            if cid not in pending or (step.get("name") and step["name"] != pending[cid]):
+                counts["unverified_result"] += 1
+                if not scope.all_work:
+                    return
+            else:
+                step["name"] = pending.pop(cid)
+            if cid:
+                data["call_id"] = cid
+            if step["output"].lstrip().startswith(("{", "[")):
+                try:
+                    step["parsed"] = json.loads(step["output"])
+                except ValueError:
+                    pass
+        if not scope.all_work and kind == 101 and (step.get("message_kind") == "agent_message" or "[Message]" in step["text"]):
+            counts["relay"] += 1
+            return
+        if not scope.all_work and kind == 14 and log and log.get("source") not in (None, "USER_EXPLICIT"):
+            counts["relay"] += 1
+            return
+        if not scope.all_work and not (step.get("text") or step.get("output") or step.get("error")
+                                       or calls or media or summary or thinking):
+            raise ValueError
+        if scope.all_work:
+            new = antigravity_trajectory.new_fields(row) if row else {}
+            new.update({f"log.{k}": v for k, v in (log or {}).items() if k not in LOG_FIELDS})
+            if new:
+                counts["unknown_field"] += 1
+                data["not_understood"] = withhold(new)
+
+        def check(value):
+            data, step, summary, thinking, calls = value
+            return (screen([data, summary, thinking], scope, allowed, directory)
+                    or screen(step, scope.tools if kind == 132 else scope, allowed, directory)
+                    or screen(calls, scope.tools, allowed, directory))
+
+        (data, step, summary, thinking, calls), masked, reason = screened(
+            [data, step, summary, thinking, calls], scope, check)
+        if reason:
+            if scope.all_work:
+                raise ValueError
+            counts[reason] += 1
+            return
+        if masked:
+            data["credential_masked"] = True
+            counts["masked_tool" if (kind == 132 or calls) else "masked_message"] += 1
+        step.pop("input", None)  # Repeated in result metadata; checked above.
+        step.pop("parsed", None)
+        # Validate the entire step before admitting any of its parts.
+        for record in list(events(sid, idx, data, step, calls, summary, thinking, media)):
+            if record.kind == "tool_call" and not stray:
+                cid = record.data["call_id"]
+                pending[cid] = record.data["payload"]["name"]
+                # Log renderings can omit IDs. Never guess between parallel calls.
+                if len(calls) == 1 and len(pending) == 1:
+                    state["implicit"] = cid
+            yield record
+        yield from attachments(brain, idx, media, scope, allowed, counts)
+
+    for idx, row, log in pairs(db, brain, counts, stray):
         try:
             if type(idx) is not int or idx < 0:
                 raise ValueError
-            if (row and row["step_type"] == 15) or (log and log.get("type") == "PLANNER_RESPONSE"):
-                implicit = None
-            if log:
-                if log.get("conversation_id", sid) != sid:
-                    counts["conflicting_id"] += 1
-                    continue
-                refs = {k: log[k] for k in ("sender", "recipient", "source_session_id",
-                                            "source_conversation_id", "agent_id") if k in log}
-                if reason := screen(refs, scope, allowed, directory):
-                    counts[reason] += 1
-                    continue
-            decoded = decode(row, log, counts)
-            if not decoded:
-                continue
-            data, step = decoded
-            kind = data["step_type"]
-            media = step.pop("media", [])
-            calls = step.pop("calls", [])
-            summary = step.pop("thinking_summary", "")
-            thinking = step.pop("thinking", "")
-            if not scope.all_work and untrusted_parent and kind in (14, 23, 101):
-                counts["relay"] += 1
-                continue
-            if kind == 132:
-                cid = step.pop("call_id") or implicit
-                if cid not in pending or (step.get("name") and step["name"] != pending[cid]):
-                    counts["unverified_result"] += 1
-                    continue
-                step["name"] = pending.pop(cid)
-                data["call_id"] = cid
-                if step["output"].lstrip().startswith(("{", "[")):
-                    try:
-                        step["parsed"] = json.loads(step["output"])
-                    except ValueError:
-                        pass
-            if not scope.all_work and kind == 101 and (step.get("message_kind") == "agent_message" or "[Message]" in step["text"]):
-                counts["relay"] += 1
-                continue
-            if not scope.all_work and kind == 14 and log and log.get("source") not in (None, "USER_EXPLICIT"):
-                counts["relay"] += 1
-                continue
-            if not (step.get("text") or step.get("output") or step.get("error") or calls or media or summary or thinking):
-                raise ValueError
-            reason = screen([data, summary, thinking], scope, allowed, directory)
-            reason = reason or screen(step, scope.tools if kind == 132 else scope, allowed, directory)
-            reason = reason or screen(calls, scope.tools, allowed, directory)
-            if scope.all_work and reason == "credential":
-                data = mask_credentials(data)
-                step = mask_credentials(step)
-                summary = mask_credentials(summary)
-                thinking = mask_credentials(thinking)
-                calls = mask_credentials(calls)
-                data["credential_masked"] = True
-                reason = screen([data, summary, thinking], scope, allowed, directory)
-                reason = reason or screen(step, scope.tools if kind == 132 else scope, allowed, directory)
-                reason = reason or screen(calls, scope.tools, allowed, directory)
-                if not reason:
-                    counts["masked_tool" if (kind == 132 or calls) else "masked_message"] += 1
-            if reason:
-                counts[reason] += 1
-                continue
-            step.pop("input", None)  # Repeated in result metadata; checked above.
-            step.pop("parsed", None)
-            # Validate the entire step before admitting any of its parts.
-            for record in list(events(sid, idx, data, step, calls, summary, thinking, media)):
-                if record.kind == "tool_call":
-                    cid = record.data["call_id"]
-                    pending[cid] = record.data["payload"]["name"]
-                    # Log renderings can omit IDs. Never guess between parallel calls.
-                    if len(calls) == 1 and len(pending) == 1:
-                        implicit = cid
-                yield record
-            yield from attachments(brain, idx, media, scope, allowed, counts)
+            yield from one(idx, row, log)
+        except Unsupported as exc:
+            counts[str(exc)] += 1
+            yield from raw_step(sid, idx, row, log, scope, allowed, directory, counts)
         except BAD_DATA:
             counts["unreadable"] += 1
+            yield from raw_step(sid, idx, row, log, scope, allowed, directory, counts)
+    if scope.all_work:
+        for n, log in enumerate(stray, 1):  # A log row that repeats another's position, or has none.
+            idx = log.get("step_index")
+            idx = idx if type(idx) is int and 0 <= idx < 2**63 else 0
+            try:
+                found = list(one(idx, None, log, stray=True))
+            except BAD_DATA:
+                found = list(raw_step(sid, idx, None, log, scope, allowed, directory, counts))
+            yield from (replace(record, slot=f"log:{n}{record.slot}") for record in found)
+
+
+def side_files(brain, area, scope, allowed, counts):
+    """Full step output, background task logs and messages between agents. The steps can hold a cut-off copy."""
+    for path in sorted(area.rglob("*")) if area.is_dir() else [area]:
+        if path.is_dir() or path.suffix.lower() in MEDIA:
+            continue
+        name = path.relative_to(brain).as_posix()
+        try:
+            data = {"name": name, "text": native_bytes(path).decode(errors="replace")}
+            data, _, reason = screened(data, scope, lambda v: screen(v, scope, allowed, None))
+            if reason:
+                raise ValueError
+            yield Event(brain.name, name, -1, "artifact", -1, data)
+        except (ValueError, OSError, RuntimeError):
+            counts["unreadable_artifact"] += 1
 
 
 def artifacts(brain, scope, allowed, counts):
@@ -483,12 +564,18 @@ def artifacts(brain, scope, allowed, counts):
         return
     for path in sorted(brain.iterdir()):
         if path.name == ".system_generated" and safe(path).is_dir():
-            for area in path.iterdir():
-                if area.name not in ("logs", "steps", "subagents"):
+            for area in sorted(path.iterdir()):
+                if area.name == "logs":
+                    continue
+                if scope.all_work:
+                    yield from side_files(brain, area, scope, allowed, counts)
+                elif area.name not in ("steps", "subagents"):
                     counts["unsupported_sidecar"] += 1
             continue
         if not re.fullmatch(r"[^.].*\.md(?:\.resolved(?:\.\d+)?|\.metadata\.json)?", path.name):
-            if path.name not in (".user_uploaded", ".tempmediaStorage") and path.suffix.lower() not in MEDIA:
+            if scope.all_work and path.is_file():
+                yield from side_files(brain, path, scope, allowed, counts)
+            elif path.name not in (".user_uploaded", ".tempmediaStorage") and path.suffix.lower() not in MEDIA:
                 counts["unsupported_sidecar"] += 1
             continue
         try:
@@ -501,7 +588,9 @@ def artifacts(brain, scope, allowed, counts):
                                              if isinstance(meta.get(k), str)}}
             else:
                 data = {"name": path.name, "text": text}
-            if reason := screen(data, scope, allowed, allowed[brain.name][0]):
+            data, _, reason = screened(data, scope, lambda v: screen(
+                v, scope, allowed, allowed[brain.name][0] if allowed[brain.name] else None))
+            if reason:
                 counts[reason] += 1
                 continue
             yield Event(brain.name, path.name, -1, "artifact", -1, data)
@@ -522,10 +611,11 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]):
             with database(path / "conversations" / f"{sid}.db") as db:
                 # Recheck on the same snapshot as the steps, without pinning
                 # every conversation's WAL during the discovery pass.
-                if roots(db, sid, summary, counts) != paths or not all(scope.allows(p) for p in paths):
+                if not scope.all_work and (
+                        roots(db, sid, summary, counts) != paths or not all(scope.allows(p) for p in paths)):
                     counts["changed_during_scan"] += 1
                     continue
-                session = {"directory": paths[0], "workspaces": paths}
+                session = {"directory": paths[0] if paths else "", "workspaces": paths}
                 parent = summary.get("parent_conversation_id")
                 untrusted_parent = bool(parent or summary.get("nesting_depth")) and parent not in allowed
                 if parent in allowed:
@@ -536,10 +626,12 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]):
                     if key == "title" and untrusted_parent:
                         continue
                     if isinstance(summary.get(key), (str, int)):
-                        if reason := screen({key: summary[key]}, scope, allowed, paths[0]):
+                        value, _, reason = screened({key: summary[key]}, scope, lambda v: screen(
+                            v, scope, allowed, paths[0] if paths else None))
+                        if reason:
                             counts[reason] += 1
                         else:
-                            session[key] = summary[key]
+                            session.update(value)
                 project = session.get("project_id") or ""
                 for worktree in paths:
                     if (project, worktree) not in projects:

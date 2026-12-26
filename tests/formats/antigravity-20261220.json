@@ -1,0 +1,34 @@
+{
+  "about": "First format on this desktop: every step names its format, 0, and a tool result can carry the permission it asked for.",
+  "store": {
+    "conversation_summaries.db": {"conversation_summaries": [
+      {"conversation_id": "aaaaaaaa-0000-4000-8000-000000000005", "workspace_uris": ["file://$WORK"], "project_id": "demo", "parent_conversation_id": "",
+        "agent_name": "", "title": "Checks", "nesting_depth": 0, "step_count": 4}]},
+    "conversations/aaaaaaaa-0000-4000-8000-000000000005.db": {
+      "trajectory_metadata_blob": [{"id": "main", "data": {"protobuf": {"1": {"1": "file://$WORK"}, "7": "demo"}}}],
+      "steps": [
+        {"idx": 0, "step_type": 101, "status": 3, "step_format": 0, "has_subtrajectory": 0, "metadata": null, "error_details": null,
+          "step_payload": {"protobuf": {"1": 101, "4": 3, "114": {"1": "The files changed", "3": "system"}}}},
+        {"idx": 1, "step_type": 15, "status": 3, "step_format": 0, "has_subtrajectory": 0, "metadata": null, "error_details": null,
+          "step_payload": {"protobuf": {"1": 15, "4": 3, "20": {"1": "Running", "3": "Check first", "14": "FORBIDDEN",
+            "7": {"1": "c1", "2": "run_command", "3": "{\"CommandLine\": \"make\"}", "7": "FORBIDDEN"}}}}},
+        {"idx": 2, "step_type": 132, "status": 3, "step_format": 0, "has_subtrajectory": 0, "error_details": null,
+          "metadata": {"protobuf": {"1": {"1": 1797760000}, "4": {"1": "c1", "2": "run_command", "3": "{\"CommandLine\": \"make\"}"}, "8": {"1": 1797760002}}},
+          "step_payload": {"protobuf": {"1": 132, "4": 3, "140": {"2": {"1": "ok"}},
+            "147": {"1": {"21": {"1": {"1": "command", "2": "make"}}}, "2": {"21": {"2": 1, "4": {"1": "command(make)"}}}}}}},
+        {"idx": 3, "step_type": 23, "status": 3, "step_format": 0, "has_subtrajectory": 0, "metadata": null, "error_details": null,
+          "step_payload": {"protobuf": {"1": 23, "4": 3, "30": {"5": "Checks pass so far", "12": 2, "24": 1}}}}
+      ]
+    }
+  },
+  "saves": [
+    ["project", {"project_id": "demo"}],
+    ["session", {"title": "Checks"}],
+    ["instruction", {"payload": {"text": "The files changed"}}],
+    ["thinking", {"payload": {"text": "Check first"}}],
+    ["message", {"payload": {"text": "Running"}}],
+    ["tool_call", {"call_id": "c1", "payload": {"name": "run_command"}}],
+    ["tool_result", {"call_id": "c1", "created_ns": 1797760000000000000, "payload": {"output": "ok", "permission": {"target": "make", "rule": "command(make)"}}}],
+    ["compaction", {"payload": {"text": "Checks pass so far"}}]
+  ]
+}

@@ -23,6 +23,11 @@ class ScopeTests(unittest.TestCase):
         self.projects.mkdir()
         self.enterContext(patch.object(Path, "home", return_value=self.home))
 
+    def test_a_key_prefix_in_another_case_is_ordinary_data(self):
+        scope = Scope([self.projects], [])
+        self.assertIsNone(hold("/akiA0123456789abcdEF", scope, {}))
+        self.assertEqual(hold("AKIA0123456789ABCDEF", scope, {}), "credential")
+
     @unittest.skipIf(os.name == "nt", "POSIX shell")
     def test_python_separators_are_not_root_directory_operands(self):
         scope = Scope([self.projects], [self.projects / "private"])

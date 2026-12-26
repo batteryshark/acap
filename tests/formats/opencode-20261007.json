@@ -1,0 +1,34 @@
+{
+  "about": "First format we have: the assistant row holds its parts, and provider data is called state or providerState. Until 2.2.5.",
+  "version": "2.0.23",
+  "store": {"opencode.db": {
+    "project": [{"id": "p", "worktree": "$WORK", "name": "demo", "vcs": "git", "time_created": 1}],
+    "session_v2": [{"id": "ses_1", "project_id": "p", "directory": "$WORK", "path": "", "workspace_id": null, "parent_id": null,
+      "fork_session_id": null, "title": "Inline parts", "version": "2.0.23", "agent": "build", "model": null, "time_created": 1}],
+    "session_message": [
+      {"id": "msg_1", "session_id": "ses_1", "type": "user", "seq": 1, "time_created": 1, "data": {"time": {"created": 1}, "text": "List the archive"}},
+      {"id": "msg_2", "session_id": "ses_1", "type": "assistant", "seq": 2, "time_created": 2, "data": {
+        "time": {"created": 2}, "agent": "build", "model": {"id": "m", "providerID": "local"}, "providerState": {"raw": "FORBIDDEN"},
+        "content": [
+          {"type": "reasoning", "text": "Look inside", "state": {"reasoningEncryptedContent": "FORBIDDEN"}},
+          {"type": "tool", "id": "call_1", "name": "shell", "executed": false, "providerState": {"raw": "FORBIDDEN"},
+            "time": {"created": 2, "ran": 3, "completed": 4},
+            "state": {"status": "completed", "input": {"command": "unzip -l demo.zip"}, "content": [{"type": "text", "text": "original"}]}},
+          {"type": "tool", "id": "call_2", "name": "openchamber_secret", "time": {"created": 4},
+            "state": {"status": "completed", "input": {"value": "FORBIDDEN"}, "content": []}},
+          {"type": "text", "text": "One file", "state": {"phase": "final_answer"}}
+        ]}}
+    ],
+    "session_part": ["message_id", "session_id", "ordinal", "type", "call_id", "time_created", "data"]
+  }},
+  "saves": [
+    ["project", {"name": "demo"}],
+    ["session", {"title": "Inline parts", "directory": "$WORK"}],
+    ["message", {"payload": {"text": "List the archive"}}],
+    ["message", {"payload": {"agent": "build"}}],
+    ["thinking", {"payload": {"text": "Look inside"}}],
+    ["tool_call", {"payload": {"name": "shell", "input": {"command": "unzip -l demo.zip"}}}],
+    ["tool_result", {"payload": {"status": "completed", "content": [{"text": "original"}]}}],
+    ["message", {"payload": {"text": "One file", "phase": "final_answer"}}]
+  ]
+}

@@ -7,6 +7,8 @@ import os
 import stat
 import subprocess
 
+BROKEN = "broken line"
+
 try:
     from compression import zstd
 except ImportError:  # Python 3.11–3.13
@@ -106,8 +108,11 @@ def verified_lines(stream, verify, counts):
         counts["changed_during_scan"] += 1
 
 
-def json_rows(path, counts, *, record=None, verify=None):
-    """Yield physical line numbers and JSON objects. Never report source text."""
+def json_rows(path, counts, *, record=None, verify=None, broken=False):
+    """Yield physical line numbers and JSON objects. Never report source text.
+
+    With broken, a complete line that isn't one is {BROKEN: its text}.
+    """
     try:
         fd = open_source(path)
         with os.fdopen(fd, "rb") as raw:
@@ -127,7 +132,10 @@ def json_rows(path, counts, *, record=None, verify=None):
                         if not isinstance(obj, dict):
                             raise ValueError
                     except (ValueError, RecursionError):
-                        counts["unreadable" if line.endswith(b"\n") else "partial_tail"] += 1
+                        whole = line.endswith(b"\n")
+                        counts["unreadable" if whole else "partial_tail"] += 1
+                        if whole and broken:
+                            yield number, {BROKEN: line.decode(errors="replace")}
                         continue
                     yield number, obj
                 after = os.fstat(fd)

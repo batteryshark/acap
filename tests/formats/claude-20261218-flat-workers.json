@@ -1,0 +1,18 @@
+{
+  "about": "An older layout: a subagent's file lies beside its session's and names it inside. Dated by the day the reader learned it; nothing on this desktop uses it.",
+  "store": {
+    "projects/-work/lead.jsonl": [
+      {"type": "user", "uuid": "u1", "sessionId": "lead", "cwd": "$WORK", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "user", "content": "Ask a helper"}}
+    ],
+    "projects/-work/agent-a1.jsonl": [
+      {"type": "assistant", "uuid": "w1", "isSidechain": true, "agentId": "a1", "sessionId": "lead", "cwd": "$WORK", "timestamp": "2026-12-01T10:00:03Z",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Three files"}]}}
+    ]
+  },
+  "saves": [
+    ["session", {"parent_id": "lead"}],
+    ["message", {"payload": {"text": "Three files"}}],
+    ["session", {"directory": "$WORK"}],
+    ["message", {"payload": {"text": "Ask a helper"}}]
+  ]
+}

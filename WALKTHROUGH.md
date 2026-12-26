@@ -82,7 +82,9 @@ readers from committing. `bin/acap snapshot ~/backups/acap-today` writes a
 standalone `archive.sqlite` in a fresh directory.
 
 Exit 0 means the operation finished without reported gaps, 3 means a scan
-finished with gaps, 1 means failure, 2 means incorrect invocation. Counts
+finished with gaps, 1 means failure, 2 means incorrect invocation. With
+`all_work = true` a finished capture exits 0 and `acap check` decides: 3 means
+a source holds something that the archive doesn't. Counts
 are aggregate signals; several can describe the same session. A removed
 or newly excluded session does not erase old evidence. A snapshot includes
 that history. `latest` is not a list of records still present or authorized
@@ -111,6 +113,7 @@ sessions fell outside the selected scope. Neither count contributes to
 | `credential` | A record matched a credential check and was held back. |
 | `masked_tool` / `masked_message` | Linux all-work mode kept an OpenCode tool interaction or other conversation row with credential masking. |
 | `unsupported_session_inbox` | An unrecognized inbox layout or entry. Supported synthetic shell notifications have kind `queued`, slot `inbox`; the sequence is enqueue order, not delivery. |
+| `unknown_field` / `unreadable` | A new format. The record is saved, with the part ACap doesn't know under `not_understood`. A record that is new as a whole has kind `unknown`. Once a reader learns the format, the next capture adds the proper version as a revision. |
 | `location` | A work location, tool operand, or recognized path reference failed a scope check. A session can qualify while individual calls do not. |
 | `relay` | A referenced session could not be verified in scope. This includes IDs mentioned in tool results. |
 
@@ -252,9 +255,18 @@ module headers describe evidence, not a version allowlist.
 - Antigravity checks each step's format, including implicit format 0.
   A matching log cannot override an unsupported database step.
 
-Keep the old fixture when adding a layout. Exercise both together, check
-which evidence was held, then repeat unchanged. Update the evidence date
-with the native sample. An entirely new location can still evade discovery.
+One reader per harness reads every format so far. A dated sample of each, such
+as `tests/formats/opencode-20261222.json`, keeps the old ones working. To add
+a format, [drop in a file](tests/test_formats.py). An entirely new location can
+still evade discovery.
+
+[`acap check`](acap/check.py) finds what a reader doesn't notice. It lists each
+source in a few lines of its own, down to one key per record, and names the
+kinds that have no counterpart in the archive. Give a new exception a reason
+there. A `note:` line names something the last capture saved without
+understanding it. It ends once the reader knows it, leaves it out on purpose, or
+the original is gone. [These tests](tests/test_future.py) feed all four readers formats that
+don't exist yet.
 
 ## Where to start in the code
 

@@ -14,8 +14,33 @@ import sqlite3
 
 from ..archive import Event
 from ..private import single_file
-from ..scope import Scope, hold, mask_credentials
-from .streams import json_rows, linked, store_files
+from ..scope import Scope, damaged, hold, screened, unread, withhold
+from .streams import BROKEN, json_rows, linked, store_files
+
+
+BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
+# Rows that are left out on purpose, and why. acap check lists them with --known.
+NOT_SAVED = {
+    "raw_response_completed": "token counts the usage records repeat",
+    "agent_reasoning_raw_content": "hidden reasoning",
+    "reasoning": "encrypted reasoning without a visible summary",
+    "Reasoning": "encrypted reasoning without a visible summary",
+}
+# Fields the archive leaves out: IDs, accounts, encrypted reasoning, and settings Codex sends with every turn.
+# Any other field is new, and all-work mode keeps it.
+LEFT_OUT = set("""type id state full payload item encrypted_content raw_content content summary output result error
+    internal_chat_message_metadata_passthrough status thread_settings settings call_id completed_at_ms started_at_ms
+    content_token_count client_id delivery questions
+    file_system_sandbox_policy timezone current_date collaboration_mode active_permission_profile multi_agent_version
+    root_turn_id permission_profile comp_hash workspace_roots approvals_reviewer realtime_active cyber_access_program
+    disabled_plugin_ids thread_token_usage turn_token_usage session_id started_at completed_at time_to_first_token_ms
+    last_agent_message service_tier personality guardian_retention reasoning_summary requested_approvals_reviewer
+    multi_agent_mode realtime environments_instructions apps_instructions context_window_guidance persistent_mode
+    skills orchestrator_skills permissions git_attribution multi_agent_usage_hint agents_md environments
+    plugins_instructions managed_developer_instructions host_skills model_catalog_change model_catalog tools
+    top_level_tools command_sessions base_instructions creator_user_id account_scoped creator_account_id cwd
+    replacement_history response turn_id thread_id text_elements memory_citation codex_error_info
+    process_id command parsed_cmd source interaction_input aggregated_output formatted_output""".split())
 
 
 def fields(data, names):
@@ -100,6 +125,9 @@ def rollouts(home, counts):
 
 def records(path, counts, **checks):
     for line, row in json_rows(path, counts, **checks):
+        if BROKEN in row:
+            yield line, line - 1, None, BROKEN, row
+            continue
         if "payload" in row:
             origin, body = row.get("type"), row["payload"]
         elif line == 1 and "id" in row and "type" not in row:
@@ -109,10 +137,12 @@ def records(path, counts, **checks):
         else:
             origin, body = "response_item", row
         seq = row.get("ordinal", line - 1)
-        if (not isinstance(body, dict) or not isinstance(origin, str)
-                or type(seq) is not int or not 0 <= seq < 2**63):
-            counts["unreadable"] += 1
-            continue
+        if type(seq) is not int or not 0 <= seq < 2**63:
+            seq = line - 1
+        if not isinstance(body, dict) or not isinstance(origin, str):
+            origin, body = "unknown", row  # Nothing decodes this. It is saved as it is.
+        elif new := row.keys() - {"type", "payload", "timestamp", "ordinal", "metadata"} if "payload" in row else ():
+            body = {**body, **{f"row.{k}": row[k] for k in new}}
         yield line, seq, row.get("timestamp"), origin, body
 
 
@@ -139,6 +169,8 @@ def context(origin, body):
 
 
 def located(data, scope):
+    if scope.all_work:
+        return True
     if not isinstance(data, dict):
         return False
     roots = data.get("runtime_workspace_roots") or []
@@ -215,6 +247,18 @@ def inspect(path, threads, edges, scope, counts):
     return sid, Page(path, blocks, page or "", start, end, directory, meta, parents[0] if parents else None)
 
 
+def whole(path):
+    """Admit a rollout whose header we can't follow. Only for all-work mode."""
+    blocks = []
+    rows = list(records(path, Counter(), record=blocks))
+    header = rows[0][4] if rows else {}
+    name = FILENAME.search(path.name)
+    sid = header.get("id") if isinstance(header.get("id"), str) else name and name[1]
+    directory = header.get("cwd") if isinstance(header.get("cwd"), str) else ""
+    page = name[2] if name and name[2] else ""
+    return Page(path, blocks, page, 0, 2**63, directory, {"id": sid, "timestamp": header.get("timestamp")}, None)
+
+
 def locations(home, threads, edges, scope, counts, prior):
     allowed = defaultdict(dict)
     rejected = set()
@@ -223,6 +267,18 @@ def locations(home, threads, edges, scope, counts, prior):
             sid, page = inspect(path, threads, edges, scope, counts)
         except OSError:
             counts["unreadable_stream"] += 1
+            continue
+        except BAD_DATA:
+            if not scope.all_work:
+                raise
+            sid = page = None
+        if scope.all_work:
+            page = page or whole(path)
+            sid = page.meta.get("id") or sid or path.name
+            if page.page in allowed[sid]:
+                counts["duplicate_rollout"] += 1
+                page.page = path.name
+            allowed[sid][page.page] = page
             continue
         if page is None:
             rejected.add(sid)
@@ -240,6 +296,8 @@ def locations(home, threads, edges, scope, counts, prior):
     # Forks can carry a source prefix with no delimiter. Spawns with a known
     # history boundary have their own independently admissible work after it.
     def unresolved(page):
+        if scope.all_work:
+            return False
         if page.parent and page.meta.get("subagent_history_start_ordinal"):
             return False
         base = page.meta.get("history_base") or {}
@@ -262,14 +320,15 @@ def projects(db, scope, allowed, counts):
         roots[root["project_id"]].append(root)
     for info in rows(db, "projects", "id name metadata position created_at_ms updated_at_ms"):
         group = roots[info["id"]]
-        if not group or not all(scope.allows(r.get("path")) for r in group):
+        if not scope.all_work and (not group or not all(scope.allows(r.get("path")) for r in group)):
             counts["unknown_project"] += 1
             continue
         info["roots"] = sorted(group, key=lambda r: r.get("position", r["path"]))
         try:
             if info.get("metadata"):
                 info["metadata"] = json.loads(info["metadata"])
-            if reason := screen(info, scope, allowed):
+            info, _, reason = screened(info, scope, lambda v: screen(v, scope, allowed))
+            if reason:
                 counts[reason] += 1
             else:
                 yield Event("", info["id"], -1, "project", -1, info)
@@ -433,69 +492,93 @@ def conversation(sid, page, scope, allowed, counts, untrusted, blocked):
     # First pass already counted malformed lines. Keep physical positions stable
     # across a bad line, an in-place edit, compression and archival.
     second = Counter()
-    for line, seq, created, origin, body in records(page.path, second, verify=page.blocks):
-        if line > 1 and seq < page.meta.get("subagent_history_start_ordinal", 0):
+    broken, last = {}, 0
+    for line, seq, created, origin, body in records(page.path, second, verify=page.blocks, broken=scope.all_work):
+        if origin == BROKEN:
+            broken[line] = body[BROKEN]
+            continue
+        last = line
+        if line > 1 and not scope.all_work and seq < page.meta.get("subagent_history_start_ordinal", 0):
             continue
         data = context(origin, body)
-        if (seq > page.end or not located(data, scope)
+        if not scope.all_work and (
+                seq > page.end or not located(data, scope)
                 or (origin == "session_meta" and body.get("id") != sid)
                 or (line == 1 and origin != "session_meta")):
             counts["changed_during_scan"] += 1
             break
-        directory = data.get("cwd", directory)
-        if line == 1:
+        if isinstance(data, dict):
+            directory = data.get("cwd", directory)
+        if line == 1 and origin == "session_meta":
             continue
-        try:
-            tag = body.get("type")
-            item = body.get("item", {})
-            call = body.get("call_id") or item.get("id") or body.get("id")
-            if not scope.all_work and origin == "response_item" and tag == "agent_message":
-                if body.get("sender_thread_id", body.get("author")) not in allowed:
-                    counts["relay"] += 1
-                    continue
-            if not scope.all_work and untrusted and (body.get("role") == "user" or tag == "user_message"
-                              or item.get("type") == "UserMessage" or origin == "compacted"):
+        tag = body.get("type")
+        item = body.get("item") if isinstance(body.get("item"), dict) else {}
+        call = body.get("call_id") or item.get("id") or body.get("id")
+        call = call if isinstance(call, str) else None
+        if not scope.all_work and origin == "response_item" and tag == "agent_message":
+            if body.get("sender_thread_id", body.get("author")) not in allowed:
                 counts["relay"] += 1
                 continue
+        if not scope.all_work and untrusted and (body.get("role") == "user" or tag == "user_message"
+                          or item.get("type") == "UserMessage" or origin == "compacted"):
+            counts["relay"] += 1
+            continue
+        detail = {"type": origin, "created": created, "line": line}
+        try:
             parts = list(decode(origin, body))
-            detail = {"type": origin, "created": created, "line": line}
-            detail.update(fields(body, "turn_id thread_id call_id sender_thread_id receiver_thread_id "
-                                       "receiver_thread_ids agent_id source_thread_id parent_thread_id"))
-            if tag in ("item_started", "item_completed"):
-                detail["event"] = tag
-                detail.update(fields(item, "sender_thread_id agent_id source_thread_id"))
-            if call and any(kind in ("tool_call", "tool_result") for kind, _ in parts):
-                detail["call_id"] = call
+        except BAD_DATA:
+            counts["unreadable"] += 1
+            new, _, reason = screened(withhold(body), scope, lambda v: screen(v, scope, allowed, directory))
+            if not scope.all_work and (reason in ("relay", "location") or call in blocked):
+                counts[reason or "held_tool"] += 1
+                continue
+            new = {"withheld": reason} if scope.all_work and reason else unread(new, scope)
+            yield Event(sid, page.page or "rollout", line - 1, "unknown", seq,
+                        {**detail, "payload": {"type": tag if isinstance(tag, str) else None}, "not_understood": new})
+            continue
+        detail.update(fields(body, "turn_id thread_id call_id sender_thread_id receiver_thread_id "
+                                   "receiver_thread_ids agent_id source_thread_id parent_thread_id"))
+        if tag in ("item_started", "item_completed"):
+            detail["event"] = tag
+            detail.update(fields(item, "sender_thread_id agent_id source_thread_id"))
+        if call and any(kind in ("tool_call", "tool_result") for kind, _ in parts):
+            detail["call_id"] = call
+        if scope.all_work and parts:
+            seen = LEFT_OUT.union(detail, *(payload for _, payload in parts))
+            if new := {k: v for obj in (body, item, data) if isinstance(obj, dict) for k, v in obj.items()
+                       if v is not None and k not in seen}:
+                counts["unknown_field"] += 1
+                detail["not_understood"] = withhold(new)
+
+        def check(value):
+            detail, parts = value
             reason = "held_tool" if call in blocked else screen(detail, scope, allowed, directory)
-            for kind, payload in parts:
+            for (kind, _), payload in zip(kinds, parts):
                 policy = scope.tools if kind in ("tool_call", "tool_result") else scope
                 reason = reason or screen(payload, policy, allowed, directory)
                 if kind in ("tool_call", "tool_result"):
                     reason = reason or tool_hold(payload, policy, allowed, directory)
-            if scope.all_work and reason == "credential":
-                detail = mask_credentials(detail)
-                parts = [(kind, mask_credentials(payload)) for kind, payload in parts]
-                detail["credential_masked"] = True
-                reason = screen(detail, scope, allowed, directory)
-                for kind, payload in parts:
-                    policy = scope.tools if kind in ("tool_call", "tool_result") else scope
-                    reason = reason or screen(payload, policy, allowed, directory)
-                    if kind in ("tool_call", "tool_result"):
-                        reason = reason or tool_hold(payload, policy, allowed, directory)
-                if not reason:
-                    is_tool = any(kind in ("tool_call", "tool_result") for kind, _ in parts)
-                    counts["masked_tool" if is_tool else "masked_message"] += 1
-            if reason:
-                if call:
-                    blocked.add(call)
-                counts[reason] += 1
-                continue
-            for kind, payload in parts:
-                slot = "result" if kind == "tool_result" and len(parts) > 1 else ""
-                yield Event(sid, page.page or "rollout", line - 1, kind, seq,
-                            {**detail, "payload": payload}, slot)
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            counts["unreadable"] += 1
+            return reason
+
+        kinds = parts
+        (detail, payloads), masked, reason = screened([detail, [p for _, p in parts]], scope, check)
+        if reason:
+            if call:
+                blocked.add(call)
+            counts[reason] += 1
+            if scope.all_work:
+                yield Event(sid, page.page or "rollout", line - 1, "unknown", seq,
+                            {"type": origin, "created": created, "line": line, "not_understood": {"withheld": reason}})
+            continue
+        if masked:
+            detail["credential_masked"] = True
+            is_tool = any(kind in ("tool_call", "tool_result") for kind, _ in parts)
+            counts["masked_tool" if is_tool else "masked_message"] += 1
+        for (kind, _), payload in zip(kinds, payloads):
+            slot = "result" if kind == "tool_result" and len(parts) > 1 else ""
+            yield Event(sid, page.page or "rollout", line - 1, kind, seq, {**detail, "payload": payload}, slot)
+    for line, data in damaged(broken, last):
+        yield Event(sid, page.page or "rollout", line - 1, "unknown", line - 1, data)
     for key in ("changed_during_scan", "unreadable_stream", "unsafe_file"):
         if second[key]:
             counts[key] += second[key]
@@ -516,8 +599,8 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]):
                     routing["unsupported_state_schema"] += 1
         # Unknown routing can hide a relocation or a fork. A missing memory
         # database, on the other hand, need not block independent transcripts.
-        if routing:
-            counts.update(routing)
+        counts.update(routing)
+        if routing and not scope.all_work:
             return
         if state is None and not any((path / name).is_dir() for name in ("sessions", "archived_sessions")):
             raise ValueError("Codex store not found")
@@ -565,9 +648,13 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]):
                     if state_row:
                         meta["thread"] = state_row
                 for key, value in list(meta.items()):
-                    if reason := screen({key: value}, scope, allowed, page.directory):
+                    value, _, reason = screened({key: value}, scope,
+                                                lambda v: screen(v, scope, allowed, page.directory))
+                    if reason:
                         counts[reason] += 1
                         del meta[key]
+                    else:
+                        meta.update(value)
                 if n:
                     yield Event(sid, page.page, -1, "metadata", page.start, meta)
                 else:
@@ -590,10 +677,11 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]):
                 continue
             for data in rows(store or state, table, columns):
                 sid = data.get("thread_id")
-                if sid not in allowed or sid in untrusted:
+                if not scope.all_work and (sid not in allowed or sid in untrusted):
                     counts["unresolved_" + kind] += 1
                     continue
-                if reason := screen(data, scope, allowed):
+                data, _, reason = screened(data, scope, lambda v: screen(v, scope, allowed))
+                if reason:
                     counts[reason] += 1
                 else:
                     yield Event(sid, table, -1, kind, -1, data)

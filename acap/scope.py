@@ -1,6 +1,8 @@
 """Work locations and recognizable cross-session references."""
 import base64
 from copy import copy
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -144,8 +146,8 @@ _NON_SECRET_VALUE = (
 SECRET = re.compile(
     r"-----BEGIN [ A-Z]*PRIVATE KEY-----|"
     r"\bbearer\s+(?![{\[<$])[a-zA-Z0-9_.+/=-]{8,}|://[^/\s:@]+:[^/\s@]+@|"
-    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|"
-    r"xox[abprs]-[\w-]{10,}|ya29\.[\w-]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|"
+    r"\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|(?-i:AKIA[0-9A-Z]{16}|AIza[\w-]{35})|"
+    r"xox[abprs]-[\w-]{10,}|ya29\.[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|"
     r"""(?:"[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)"\s*:\s*"(?!""" + _NON_SECRET_VALUE + r""")[^"\r\n]{4,}")|"""
     r"""(?:\b[\w-]{0,64}(?:api[_-]?key|password|passwd|secret[_-]?access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|secret)\b['"]?\s*[:=]\s*(?!""" + _NON_SECRET_VALUE + r"""\b)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|(?![a-zA-Z_][\w.]*\s*\()[^\s,;'"`()\[\]{}]{4,}))""",
     re.IGNORECASE,
@@ -154,21 +156,124 @@ SECRET_FIELDS = {"authorization", "apikey", "password", "passwd", "accesstoken",
                  "secret", "token", "cookie", "privatekey", "awssecretaccesskey", "clientsecret"}
 
 
+def attached_text(value):
+    """The text of an inline user file. OpenCode puts its bytes in a base64 field. None for anything else."""
+    if (isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json"))
+            and "data" in value and isinstance(value.get("source"), dict)):
+        raw = base64.b64decode(value["data"], validate=True)
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
+    return None
+
+
 def mask_credentials(value):
-    """Mask credential literals and secret dict fields without wiping unrelated code."""
+    """Mask credential literals and secret dict fields without wiping unrelated code.
+
+    Looks wherever hold() looks, or a secret it found would stay in the saved copy.
+    """
     if isinstance(value, str):
         if "PRIVATE KEY-----" in value.upper():
             return "[private key material withheld]"
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                parsed = None
+            # Names like "token" are only recognized as JSON fields.
+            if (masked := mask_credentials(parsed)) != parsed:
+                value = json.dumps(masked, ensure_ascii=False)
         return SECRET.sub("[credential masked]", value)
     if isinstance(value, dict):
         result = {}
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
-            result[key] = None if name in SECRET_FIELDS and field else mask_credentials(field)
+            result[SECRET.sub("[credential masked]", key)] = (
+                None if name in SECRET_FIELDS and field else mask_credentials(field))
+        try:
+            text = attached_text(value)
+        except (ValueError, TypeError):
+            text = None
+        if text is not None and (masked := mask_credentials(text)) != text:
+            result["data"] = base64.b64encode(masked.encode()).decode("ascii")
         return result
     if isinstance(value, list):
         return [mask_credentials(field) for field in value]
     return value
+
+
+# Encrypted or raw reasoning and the provider's own replay data. Unreadable, or not part of the visible work.
+OPAQUE = {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature", "encryptedcontent",
+          "rawreasoning", "providerreplay", "thoughtsignature", "encryptedreasoning", "rawresponse"}
+# The same under names that are ordinary words elsewhere, such as in a tool's input.
+_PROVIDER = OPAQUE | {"native", "signature", "rawcontent", "replacementhistory", "wiretoolinputs", "credentialid",
+                      "providerdata", "providermetadata", "provideroptions", "providerstate"}
+_HIDDEN_TYPES = {"redacted_thinking", "encrypted_reasoning", "raw_reasoning", "reasoning_text"}
+_ENCODED = re.compile(r"(?!iVBOR|/9j/|R0lGOD|UklGR|JVBER)[A-Za-z0-9+/_-]{200,}={0,2}")  # Not an image or PDF.
+
+
+def withhold(value):
+    """Take provider data out of a value nobody has decoded, and leave the rest."""
+    if isinstance(value, dict):
+        if value.get("type") in _HIDDEN_TYPES:
+            return {"type": value["type"], "withheld": True}
+        return {k: "[opaque data withheld]" if field and k.lower().replace("_", "").replace("-", "") in _PROVIDER
+                else withhold(field) for k, field in value.items()}
+    if isinstance(value, list):
+        return [withhold(field) for field in value]
+    if isinstance(value, bytes):
+        return f"[{len(value)} bytes]"
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, str) and _ENCODED.fullmatch(value):
+        return f"[opaque data withheld, {len(value)} characters]"
+    return value
+
+
+def damaged(broken, last):
+    """Turn a transcript's lines that aren't JSON into records. last is the number of its last good line.
+
+    A crash in mid-write breaks a single line: nothing to learn there. If
+    several follow the last good line, the harness has changed its format.
+    """
+    changed = [number for number in broken if number > last]
+    if last and len(changed) == 1:
+        changed = []
+    for number, text in broken.items():
+        text = mask_credentials(_ENCODED.sub("[opaque data withheld]", text))
+        if number in changed:
+            yield number, {"payload": {"type": "broken-line"}, "not_understood": {"line": text}}
+        else:
+            yield number, {"payload": {"type": "broken-line", "text": text}}
+
+
+def screened(value, scope, screen):
+    """Return (value, masked, reason to hold it).
+
+    A scoped machine holds the whole record. In all-work mode losing work costs
+    more (D20): take out what the screen objects to and keep the rest.
+    """
+    found = set()
+    while reason := screen(value):
+        if not scope.all_work or reason in found:
+            break
+        found.add(reason)
+        value = mask_credentials(value) if reason == "credential" else withhold(value)
+    masked = "credential" in found
+    if scope.all_work and reason and reason != "credential":
+        # The screen stops at the first thing it finds. A credential can be behind it.
+        clean = mask_credentials(value)
+        masked = masked or clean != value
+        value, reason = clean, "credential" if mask_credentials(clean) != clean else None
+    return value, masked, reason
+
+
+def unread(fields, scope):
+    """What a reader met and doesn't know. Nobody can say what it means, so a scoped machine keeps only the names."""
+    if scope.all_work:
+        return withhold(fields)
+    return sorted(k if re.fullmatch(r"\w{1,40}", k) else "?" for k in fields)
 
 
 SESSION_FIELDS = {"sessionid", "childid", "parentsessionid", "childsessionid",
@@ -259,25 +364,20 @@ def command_paths(command):
 def hold(value, scope, allowed, directory=None):
     """Return a coarse reason, never a value from a rejected record."""
     if isinstance(value, dict):
-        # OpenCode puts the bytes of inline user files in a base64 field.
         # A text attachment must pass the same checks as the prompt itself.
-        if isinstance(value.get("mime"), str) and value["mime"].startswith(("text/", "application/json")):
-            if "data" in value and isinstance(value.get("source"), dict):
-                try:
-                    text = base64.b64decode(value["data"], validate=True).decode()
-                except (ValueError, TypeError):
-                    return "unreadable"
-                if reason := hold(text, scope, allowed, directory):
-                    return reason
+        try:
+            text = attached_text(value)
+        except (ValueError, TypeError):
+            return "unreadable"
+        if reason := hold(text, scope, allowed, directory):
+            return reason
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
             if name in SECRET_FIELDS and field:
                 return "credential"
             if not scope.all_work and name in SESSION_FIELDS and (not isinstance(field, str) or field not in allowed):
                 return "relay"
-            if name in {"reasoningencryptedcontent", "encryptedsignature", "thinkingsignature",
-                        "encryptedcontent", "rawreasoning", "providerreplay", "thoughtsignature",
-                        "encryptedreasoning", "rawresponse"}:
+            if name in OPAQUE:
                 return "opaque"
             if not scope.all_work and name in PATH_FIELDS and field not in (None, "") and not allowed_path(field, scope, directory):
                 return "location"

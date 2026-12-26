@@ -105,6 +105,17 @@ archive, `saved` counts new revisions, and `gaps` flags evidence ACap
 couldn't capture. An unchanged second pass should save zero revisions.
 **Exit 3 means the scan finished with gaps.** Look at `counts` to see why.
 
+On Linux with `all_work = true`, run `acap check` after the capture instead.
+It counts the records in each source with its own code and looks for them in
+the archive. No output and exit 0 mean nothing is missing. Exit 3 comes with
+one line per problem. `--known` lists what is left out on purpose, and why.
+
+**When a format changes,** the check prints a `note:` line. Nothing is lost.
+Find out what the new part is and teach the harness's reader, or add it to the
+fields the reader leaves out. Then drop a small made-up sample of the format in
+[`tests/formats/`](tests/test_formats.py), named by harness and date. The note
+ends with the next capture.
+
 For daily capture, run `python -m acap --config work.toml run` in the foreground.
 It scans immediately, then waits 24 hours between passes. Anything the
 agent creates and discards between scans can be lost.

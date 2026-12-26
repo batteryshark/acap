@@ -1,0 +1,33 @@
+{
+  "about": "First format on this desktop: api-request rows with the provider's request beside the conversation, thinkingDisplay, subagents in a folder of the session.",
+  "version": "2.1.347",
+  "store": {
+    "projects/-work/lead.jsonl": [
+      {"type": "session-owner", "accountUuid": "FORBIDDEN", "organizationUuid": "FORBIDDEN", "via": "login", "sessionId": "lead"},
+      {"type": "user", "uuid": "u1", "parentUuid": null, "isSidechain": false, "sessionId": "lead", "cwd": "$WORK", "version": "2.1.347",
+        "timestamp": "2026-12-15T10:00:00Z", "promptId": "p1", "message": {"role": "user", "content": [{"type": "text", "text": "Ask a helper"}]}},
+      {"type": "api-request", "id": "r1", "sessionId": "lead", "timestamp": "2026-12-15T10:00:01Z", "version": "2.1.347", "params": {"model": "FORBIDDEN"}},
+      {"type": "assistant", "uuid": "u2", "parentUuid": "u1", "isSidechain": false, "sessionId": "lead", "cwd": "$WORK", "version": "2.1.347",
+        "timestamp": "2026-12-15T10:00:02Z", "thinkingDisplay": "summarized", "requestId": "FORBIDDEN",
+        "message": {"id": "m1", "type": "message", "role": "assistant", "model": "m", "stop_reason": "tool_use", "usage": {"output_tokens": 5}, "content": [
+          {"type": "thinking", "thinking": "A helper can do it", "signature": "FORBIDDEN"},
+          {"type": "tool_use", "id": "t1", "name": "Agent", "input": {"prompt": "Count the files"}, "caller": {"type": "direct"}}]}},
+      {"type": "user", "uuid": "u3", "parentUuid": "u2", "isSidechain": false, "sessionId": "lead", "cwd": "$WORK", "version": "2.1.347",
+        "timestamp": "2026-12-15T10:00:09Z", "toolUseResult": {"status": "completed", "agentId": "a1"},
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "Three files"}]}]}}
+    ],
+    "projects/-work/lead/subagents/agent-a1.jsonl": [
+      {"type": "user", "uuid": "w1", "parentUuid": null, "isSidechain": true, "agentId": "a1", "sessionId": "lead", "cwd": "$WORK", "version": "2.1.347",
+        "timestamp": "2026-12-15T10:00:03Z", "message": {"role": "user", "content": "Count the files"}}
+    ]
+  },
+  "saves": [
+    ["session", {"parent_id": "lead"}],
+    ["message", {"payload": {"text": "Count the files"}}],
+    ["session", {"directory": "$WORK"}],
+    ["message", {"payload": {"text": "Ask a helper"}}],
+    ["thinking", {"payload": {"type": "thinking_summary", "text": "A helper can do it"}}],
+    ["tool_call", {"call_id": "t1", "usage": {"output_tokens": 5}, "payload": {"name": "Agent"}}],
+    ["tool_result", {"call_id": "t1", "payload": {"name": "Agent", "content": [{"text": "Three files"}]}}]
+  ]
+}

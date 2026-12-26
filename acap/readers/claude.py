@@ -8,7 +8,7 @@ or Windows AppData/Local/Claude-Data/<package>. Only a transcript's own
 tool-results spool can supply detached output.
 """
 import base64
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
@@ -18,8 +18,65 @@ import re
 from typing import Iterator
 
 from ..archive import Event
-from ..scope import Scope, hold, mask_credentials
-from .streams import json_rows, linked, native_bytes, store_files
+from ..scope import Scope, damaged, hold, mask_credentials, screened, unread, withhold
+from .streams import BROKEN, json_rows, linked, native_bytes, store_files
+
+
+# Rows that are left out on purpose, and why. acap check lists them with --known.
+NOT_SAVED = {
+    "call-started": "repeats the tool call that follows it",
+    **dict.fromkeys(("api-request", "api-request-blob", "api-request-shape", "api-request-route", "data-flow-records",
+                     "data-flow-incomplete", "atis-latch"),
+                    "the request to the provider: the saved messages again, with Claude Code's own system prompt"),
+    **dict.fromkeys(("file-history-snapshot", "file-history-delta"), "an index of undo copies; the edits are saved"),
+    **dict.fromkeys(("last-prompt", "tools-used", "cost-state", "denial-counts"), "a running total of saved records"),
+    **dict.fromkeys(("bridge-session", "session-owner", "artifact-autoreact-ledger"), "accounts and app state"),
+}
+NOT_SAVED_ATTACHMENTS = {
+    "credential_org": "names the account", "thinking_drop": "a note on provider replay",
+    "prompt_snapshot": "the provider's prompt", "deferred_tools_record": "a list of available tools",
+    "total_tokens_reminder": "a token count", "structured_output": "repeats the tool result",
+}
+# Fields the archive leaves out: IDs, accounts, provider replay, timing, and what the rendered text repeats.
+# Any other field is new, and all-work mode keeps it.
+LEFT_OUT = {
+    "row": """type sessionId session_id uuid message attachment toolUseResult metadata userType agentId requestId requestRef
+        apiBlockIndex dataFlowOn serverClassifierRequest serverClassifierContext advisorModel madeBy slug
+        promptCacheRequested toolInputStreamMs wireToolInputs wireIngestContext staysIfReplyIsCut attributionMcpServer
+        attributionMcpTool attributionSkill isAbortedMidStream apiErrorType failedResponseHadNoToolCall error rendered
+        renderedRole renderedBesideToolResult promptId turnPosition turnPromptId promptSource toolResultScreened
+        sandboxed rowSource queueSkipAttachments queueSkipSlashCommands sentAtMs toolInputInvalid toolResultRemedy
+        turnAttributionKey hostSaysNotTyped mcpCallNotReadOnly toolCallEnded toolDenialBeforeRun interruptedByCancel
+        ownNote turnCompanion toolResultWriteKind imagePasteIds sourceToolUseID messageCount retryInMs source
+        deliveryId commandUuid reason isCompactSummary worktreePath projectPath parentAgentId""".split(),
+    "message": """role model id stop_reason usage content input_transformations stop_sequence stop_details
+        context_management type container diagnostics""".split(),
+    "block": "caller signature thinking text summary data source toolUseResult citations cache_control".split(),
+    "attachment": """filename snapshot changes identity text content date changed names digests skillCount isInitial
+        timestamp rowSource delivery_id source_uuid inlinedImagePaths addedLines builtInPluginTypes builtInTypes
+        showConcurrencyNote addedTypes removedTypes bashFirstSteer finishExposedWork autoModeConsentFlow steerOnly
+        stopOwnProgramsOnly bypass approvalWording bashFirst slowTurn onlyAsSystemMessage addedNames wireHiddenNames
+        failedMcpServers removedNames surfacedDefinitions readdedNames pendingMcpServers surfacedNames
+        needsAuthMcpServers snippet rereadEntry addedBlocks sendUserFileHint managedCommit pr url commit managedPr
+        context""".split(),
+}
+DETAIL = ("type timestamp version cwd gitBranch entrypoint parentUuid logicalParentUuid "
+          "isSidechain isMeta turnOrigin origin permissionMode permissionDecision "
+          "sourceToolAssistantUUID toolDenialKind apiErrorStatus isApiErrorMessage "
+          "parentSessionId childSessionId sourceSessionId childAgentId sourceAgentId "
+          "thinkingDisplay thinkingDurationMs effort perTurnEffort requestedModel "
+          "costUSD durationMs")
+
+
+def new_fields(row, block, saved):
+    """Fields that are neither saved nor knowingly left out."""
+    parts = {"row": row, "message": row.get("message"), "attachment": row.get("attachment"), "block": block}
+    return {f"{part}.{name}": value for part, obj in parts.items() if isinstance(obj, dict) for name, value in obj.items()
+            if name not in saved and name not in LEFT_OUT[part]}
+
+
+BAD_DATA = (AttributeError, KeyError, TypeError, ValueError, RecursionError)
+UNREAD = ("unknown", None)  # Something new. Save it as it is.
 
 
 def identifier(value):
@@ -218,6 +275,17 @@ def inventory(root, pointers, scope, counts):
                 reason = locate(log, scope, counts)
             except (TypeError, KeyError, ValueError):
                 reason = "unknown_location"
+            if scope.all_work:
+                if log.sid in logs:
+                    counts["duplicate_transcript"] += 1
+                    continue
+                if reason:  # Not a reason to skip it here. Record the whole file for the second pass.
+                    log.blocks = []
+                    deque(json_rows(log.path, Counter(), record=log.blocks), 0)
+                    log.directory = log.directory if isinstance(log.directory, str) else ""
+                    log.sources = set(filter(identifier, log.sources))
+                logs[log.sid] = log
+                continue
             if reason:
                 counts[reason] += 1
                 rejected.add(log.sid)
@@ -241,7 +309,7 @@ def inventory(root, pointers, scope, counts):
     for sid in rejected:
         ambiguous.add(logs.pop(sid).project)
     # A fork can carry a replayed prefix, unlike an ordinary worker.
-    while missing := [s for s, log in logs.items() if not log.sources <= logs.keys()]:
+    while missing := [s for s, log in logs.items() if not scope.all_work and not log.sources <= logs.keys()]:
         for sid in missing:
             ambiguous.add(logs.pop(sid).project)
             counts["unresolved_fork"] += 1
@@ -265,18 +333,19 @@ def project_record(project, logs, ambiguous, scope, allowed, counts):
     else:
         directory = None
     for file in entries(project / "memory", counts):
-        if not directory or ambiguous or file.suffix != ".md" or not file.is_file():
+        if not file.is_file() or not scope.all_work and (not directory or ambiguous or file.suffix != ".md"):
             counts["unresolved_memory"] += 1
             continue
         try:
-            data = {"project_id": directory, "name": file.name, "text": native_bytes(file).decode()}
+            data = {"project_id": directory or project.name, "name": file.name, "text": native_bytes(file).decode()}
         except (OSError, ValueError, RuntimeError):
             counts["unreadable"] += 1
             continue
-        if reason := screen(data, scope, allowed, directory, set()):
+        data, _, reason = screened(data, scope, lambda v: screen(v, scope, allowed, directory, set()))
+        if reason:
             counts[reason] += 1
         else:
-            yield Event("", directory, -1, "memory", -1, data, "memory:" + file.name)
+            yield Event("", data["project_id"], -1, "memory", -1, data, "memory:" + file.name)
     return directory
 
 
@@ -355,8 +424,7 @@ def other(row):
         return ("compaction" if row.get("subtype") == "compact_boundary" else "metadata"), data
     if typ == "attachment":
         att = row["attachment"]
-        if att["type"] in ("credential_org", "thinking_drop", "prompt_snapshot", "deferred_tools_record",
-                           "total_tokens_reminder", "structured_output"):
+        if att["type"] in NOT_SAVED_ATTACHMENTS:
             return
         if att["type"] in ("instructions", "nested_memory"):
             return "instruction", att
@@ -369,6 +437,8 @@ def other(row):
             return
         if att["type"] == "queued_command":
             return "message", pick(att, "type prompt origin commandMode isMeta runId")
+        if att["type"] == "command_permissions":
+            return "metadata", pick(att, "type allowedTools")
         if att["type"] == "hook_success" and not row.get("rendered"):
             return "metadata", pick(att, "type hookName hookEvent toolUseID content stdout stderr "
                                         "exitCode command durationMs")
@@ -382,10 +452,7 @@ def other(row):
                "queue-operation", "relocated", "derived-from", "agent-setting"):
         return "metadata", pick(row, "customTitle aiTitle agentName mode permissionMode summary "
                                      "operation content relocatedCwd sessions agentSetting")
-    if typ not in ("api-request", "api-request-blob", "api-request-shape", "api-request-route",
-                   "file-history-snapshot", "file-history-delta", "last-prompt", "cost-state",
-                   "bridge-session", "tools-used", "atis-latch", "denial-counts", "data-flow-records",
-                   "data-flow-incomplete", "artifact-autoreact-ledger", "session-owner"):
+    if typ not in NOT_SAVED:
         raise ValueError
 
 
@@ -441,8 +508,9 @@ def screen(data, scope, allowed, directory, tasks):
 
 
 def parts(row, detail, orphan, counts):
+    """Yield (position, block, event). An unknown block keeps its place."""
     if row["type"] not in ("user", "assistant"):
-        yield 0, other(row)
+        yield 0, None, other(row)
         return
     msg = row["message"]
     detail.update(pick(msg, "role model id stop_reason usage"))
@@ -462,11 +530,11 @@ def parts(row, detail, orphan, counts):
             part = content(block, row)
         except (AttributeError, KeyError, TypeError, ValueError):
             counts["unreadable"] += 1
-            continue
-        yield ordinal, part
+            part = UNREAD
+        yield ordinal, block, part
 
 
-def detached_output(log, payload, counts):
+def detached_output(log, payload, counts, used):
     result = payload.get("toolUseResult")
     saved = result.get("persistedOutputPath") if isinstance(result, dict) else None
     preview = payload.get("content")
@@ -485,94 +553,147 @@ def detached_output(log, payload, counts):
         if path.parent != log.project / log.owner / "tool-results" or not re.fullmatch(r"[\w-]+\.txt", path.name):
             raise ValueError
         payload["full_output"] = native_bytes(path).decode()
+        used.add(path)
     except (OSError, ValueError, TypeError, RuntimeError):
         counts["missing_output"] += 1
 
 
-def conversation(log, parent, scope, allowed, tasks, counts):
+def spool(log, scope, counts, used):
+    """Tool output Claude moved to a file, when no saved result already holds it."""
+    for path in entries(log.project / log.owner / "tool-results", counts):
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+                ".pdf": "application/pdf"}.get(path.suffix)
+        try:
+            raw = native_bytes(path)
+            data = base64.b64encode(raw).decode("ascii")
+            if path in used or sha256(data.encode()).digest() in used:
+                continue
+            if mime:
+                payload = {"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
+                payload = stub_media_blocks(payload) if scope.stub_media else payload
+                yield Event(log.sid, path.name, -1, "media", -1, {"payload": payload}, "tool-results")
+            else:
+                text = mask_credentials(raw.decode(errors="replace"))
+                yield Event(log.sid, path.name, -1, "artifact", -1, {"name": path.name, "text": text}, "tool-results")
+        except (OSError, ValueError, RuntimeError):
+            counts["missing_output"] += 1
+
+
+def event(log, row, detail, block, part, calls, scope, screen, tasks, counts, used):
+    """Return (kind, data, reason to hold it) for one block or row."""
+    kind, payload = part
+    data = {**detail, "payload": payload}
+    if kind != "tool_result" and "toolUseResult" in row and not scope.all_work:
+        if reason := screen(row["toolUseResult"]):
+            return kind, data, reason
+    if kind in ("tool_call", "tool_result"):
+        call = payload["id" if kind == "tool_call" else "tool_use_id"]
+        if not identifier(call):
+            raise ValueError
+        data["call_id"] = call
+        if kind == "tool_call":
+            calls.pop(call, None)
+            if not isinstance(payload.get("name"), str):
+                raise ValueError
+        else:
+            name = calls.get(call)
+            result = payload.get("toolUseResult")
+            required = {"Agent": "agentId", "Task": "agentId", "Workflow": "runId"}.get(name)
+            if not scope.all_work and (not name or required and not payload.get("is_error")
+                                       and not (isinstance(result, dict) and result.get(required))):
+                return kind, data, "relay"
+            if name:
+                payload["name"] = name
+            detached_output(log, payload, counts, used)
+            if isinstance(payload.get("content"), list):
+                used.update(sha256(item["source"]["data"].encode()).digest() for item in payload["content"]
+                            if isinstance(item, dict) and item.get("type") == "image")
+    if scope.all_work and (new := new_fields(row, block, payload.keys() | set(DETAIL.split()))):
+        counts["unknown_field"] += 1
+        data["not_understood"] = withhold(new)
+    # A hook records a command and output, but isn't an agent invocation.
+    hook = kind == "metadata" and payload.get("type") == "hook_success"
+    policy = scope.tools if hook or kind in ("tool_call", "tool_result") else scope
+    data, masked, reason = screened(data, scope, lambda v: screen(v, policy))
+    if masked and not reason:
+        data["credential_masked"] = True
+        counts["masked_tool" if hook or kind in ("tool_call", "tool_result") else "masked_message"] += 1
+    if not reason:
+        if kind == "tool_call":
+            calls[call] = payload["name"]
+        if kind == "tool_result" and isinstance(result, dict) and identifier(result.get("backgroundTaskId")):
+            tasks.add(result["backgroundTaskId"])
+        if scope.stub_media:
+            data = stub_media_blocks(data)
+    return kind, data, reason
+
+
+def conversation(log, parent, scope, allowed, tasks, counts, used):
     calls, occurrences = {}, Counter()
     sid, cwd = log.sid, log.directory
     owners = log.sources | {log.owner}
+
+    def check_row(value, policy=scope):
+        return screen(value, policy, allowed, cwd, tasks)
+
     # The admission pass already charged malformed lines to this scan.
     reread = Counter()
-    for number, row in json_rows(log.path, reread, verify=log.blocks):
+    broken, last = {}, 0
+    for number, row in json_rows(log.path, reread, verify=log.blocks, broken=scope.all_work):
+        if BROKEN in row:
+            broken[number] = row[BROKEN]
+            continue
+        last = number
+        item, slot, detail = f"line:{number}", "", pick(row, DETAIL)
+        if identifier(row.get("uuid")):
+            item = row["uuid"]
+            occurrences[item] += 1
+            slot = str(occurrences[item]) if occurrences[item] > 1 else ""
         try:
             location = row.get("cwd", row.get("relocatedCwd", cwd))
-            if ((location != cwd and not scope.allows(location)) or row.get("sessionId", log.owner) not in owners
+            if not scope.all_work and (
+                    (location != cwd and not scope.allows(location)) or row.get("sessionId", log.owner) not in owners
                     or row.get("agentId", log.agent) != log.agent):
                 counts["changed_during_scan"] += 1
                 break
             cwd = location
-            detail = pick(row, "type timestamp version cwd gitBranch entrypoint parentUuid logicalParentUuid "
-                               "isSidechain isMeta turnOrigin origin permissionMode permissionDecision "
-                               "sourceToolAssistantUUID toolDenialKind apiErrorStatus isApiErrorMessage "
-                               "parentSessionId childSessionId sourceSessionId childAgentId sourceAgentId "
-                               "thinkingDisplay thinkingDurationMs effort perTurnEffort requestedModel "
-                               "costUSD durationMs")
             if row.get("sessionId") in log.sources:
                 detail["sessionId"] = row["sessionId"]
-            item = row.get("uuid", f"line:{number}")
-            if "uuid" in row and not identifier(item):
-                raise ValueError
-            if "uuid" in row:
-                occurrences[item] += 1
-            slot = str(occurrences[item]) if occurrences[item] > 1 else ""
-            if reason := screen(row.get("metadata"), scope, allowed, cwd, tasks):
-                if not (scope.all_work and reason == "credential"):
+            if not scope.all_work:
+                if "uuid" in row and item != row["uuid"]:
+                    raise ValueError
+                if reason := check_row(row.get("metadata")):
                     counts[reason] += 1
                     continue
-            for ordinal, part in parts(row, detail, log.agent and not parent and not scope.all_work, counts):
-                if not part:
-                    continue
-                kind, payload = part
-                data = {**detail, "payload": payload}
-                if kind != "tool_result" and "toolUseResult" in row:
-                    if reason := screen(row["toolUseResult"], scope, allowed, cwd, tasks):
-                        if not (scope.all_work and reason == "credential"):
-                            counts[reason] += 1
-                            continue
-                if kind in ("tool_call", "tool_result"):
-                    call = payload["id" if kind == "tool_call" else "tool_use_id"]
-                    if not identifier(call):
-                        raise ValueError
-                    data["call_id"] = call
-                    if kind == "tool_call":
-                        calls.pop(call, None)
-                        if not isinstance(payload.get("name"), str):
-                            raise ValueError
-                    else:
-                        name = calls.get(call)
-                        result = payload.get("toolUseResult")
-                        required = {"Agent": "agentId", "Task": "agentId", "Workflow": "runId"}.get(name)
-                        if not name or (not scope.all_work and required and not payload.get("is_error")
-                                        and not (isinstance(result, dict) and result.get(required))):
-                            counts["relay"] += 1
-                            continue
-                        payload["name"] = name
-                        detached_output(log, payload, counts)
-                # A hook records a command and output, but isn't an agent invocation.
-                hook = kind == "metadata" and payload.get("type") == "hook_success"
-                policy = scope.tools if hook or kind in ("tool_call", "tool_result") else scope
-                reason = screen(data, policy, allowed, cwd, tasks)
-                if scope.all_work and reason == "credential":
-                    data = mask_credentials(data)
-                    data["credential_masked"] = True
-                    reason = screen(data, policy, allowed, cwd, tasks)
-                    if not reason:
-                        counts["masked_tool" if hook or kind in ("tool_call", "tool_result") else "masked_message"] += 1
-                if reason:
-                    counts[reason] += 1
-                    continue
-                if kind == "tool_call":
-                    calls[call] = payload["name"]
-                if kind == "tool_result" and isinstance(result, dict):
-                    if identifier(result.get("backgroundTaskId")):
-                        tasks.add(result["backgroundTaskId"])
-                if scope.stub_media:
-                    data = stub_media_blocks(data)
-                yield Event(sid, item, ordinal, kind, number, data, slot)
-        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            found = list(parts(row, detail, log.agent and not parent and not scope.all_work, counts))
+        except BAD_DATA:
             counts["unreadable"] += 1
+            found = [(0, row, UNREAD)]
+        for ordinal, block, part in found:
+            if not part:
+                continue
+            if part is not UNREAD:
+                try:
+                    kind, data, reason = event(log, row, detail, block, part, calls, scope, check_row,
+                                               tasks, counts, used)
+                except BAD_DATA:
+                    counts["unreadable"] += 1
+                    part = UNREAD
+            if part is UNREAD:
+                raw = block if isinstance(block, dict) else {"block": block}
+                raw, _, reason = screened(withhold(raw), scope, check_row)
+                kind, data = "unknown", {**pick(detail, "type timestamp"), "payload": {"type": raw.get("type")},
+                                         "not_understood": unread(raw, scope)}
+                if not scope.all_work and reason not in ("relay", "location"):
+                    reason = None  # Only the names are saved.
+            if reason:
+                counts[reason] += 1
+                if not scope.all_work:
+                    continue
+                kind, data = "unknown", {**pick(detail, "type timestamp"), "not_understood": {"withheld": reason}}
+            yield Event(sid, item, ordinal, kind, number, data, slot)
+    for number, data in damaged(broken, last):
+        yield Event(sid, f"line:{number}", 0, "unknown", number, data)
     for key in ("changed_during_scan", "unreadable_stream", "unsafe_file"):
         if reread[key]:
             counts[key] += reread[key]
@@ -603,31 +724,36 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]) -> Iterator
 
     for journal in journals:
         owner, run = journal.owner, journal.run
-        if owner not in logs or logs[owner].project != journal.project or not identifier(run):
+        if not scope.all_work and (
+                owner not in logs or logs[owner].project != journal.project or not identifier(run)):
             counts["relay"] += 1
             continue
+        directory = logs[owner].directory if owner in logs else None
         problems, workers = Counter(), set()
         for number, row in json_rows(journal.path, problems):
             data = pick(row, "type key phase label agentId sessionId result error toolsUsed")
             data["workflow"] = run
             if row.get("type") in ("started", "result", "failed"):
                 worker = agents.get((owner, run, str(row.get("agentId"))))
-                if not worker:
+                if not worker and not scope.all_work:
                     problems["relay"] += 1
                     continue
                 workers.add(worker)
                 data["worker_id"] = worker
             elif row != {"type": "launched"}:
                 problems["unreadable"] += 1
-                continue
-            if reason := screen(data, scope, allowed, logs[owner].directory,
-                                tasks[owner] | {str(row.get("agentId"))}):
+                if not scope.all_work:
+                    continue
+                data["not_understood"] = withhold({k: v for k, v in row.items() if k not in data})
+            data, _, reason = screened(data, scope, lambda v: screen(
+                v, scope, allowed, directory, tasks[owner] | {str(row.get("agentId"))}))
+            if reason:
                 problems[reason] += 1
                 continue
             kind = "error" if row.get("type") == "failed" else "workflow"
             yield Event(owner, f"workflow:{run}:{number}", 0, kind, number, data)
-        if problems or not workers:
-            counts.update(problems)
+        counts.update(problems)
+        if not scope.all_work and (problems or not workers):
             continue
         # Workflow summaries mix worker results. Require the matching journal
         # and every contributing transcript before admitting the aggregate.
@@ -640,13 +766,16 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]) -> Iterator
             row = sidecar(summary, counts)
             if row.get("runId") != run or row.get("agentCount") != len(workers):
                 counts["unresolved_workflow"] += 1
-                continue
+                if not scope.all_work:
+                    continue
             data = pick(row, "runId agentCount workflowName script status summary result error taskId "
                              "startTime durationMs phases logs")
             task_ids = {run}
             if identifier(row.get("taskId")):
                 task_ids.add(row["taskId"])
-            if reason := screen(data, scope, allowed, logs[owner].directory, tasks[owner] | task_ids):
+            data, _, reason = screened(data, scope, lambda v: screen(
+                v, scope, allowed, directory, tasks[owner] | task_ids))
+            if reason:
                 counts[reason] += 1
                 continue
             tasks[owner].update(task_ids)
@@ -654,6 +783,7 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]) -> Iterator
         tasks[owner].add(run)
 
     for project, group in projects.items():
+        used = set()
         worktree = yield from project_record(project, group, project in ambiguous, scope, allowed, counts)
         for log in group:
             sid, owner = log.sid, log.owner
@@ -686,9 +816,14 @@ def read(path: Path, scope: Scope, counts: Counter, prior: set[str]) -> Iterator
                 info["parent_id"] = parent
             if log.sources:
                 info["source_sessions"] = sorted(log.sources)
-            if reason := screen(info, scope, allowed, log.directory, tasks[owner] | {log.agent}):
+            info, _, reason = screened(info, scope, lambda v: screen(
+                v, scope, allowed, log.directory, tasks[owner] | {log.agent}))
+            if reason:
                 counts[reason] += 1
                 continue
             counts["sessions"] += 1
             yield Event(sid, "", -1, "session", -1, info)
-            yield from conversation(log, parent, scope, allowed, tasks[owner].copy(), counts)
+            yield from conversation(log, parent, scope, allowed, tasks[owner].copy(), counts, used)
+        if scope.all_work:  # Workers share the folder of the session that started them.
+            for log in {log.owner: log for log in reversed(group)}.values():
+                yield from spool(log, scope, counts, used)

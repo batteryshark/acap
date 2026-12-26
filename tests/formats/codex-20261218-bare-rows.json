@@ -1,0 +1,26 @@
+{
+  "about": "An older layout: rows without an envelope, a header without a folder, and memories and goals in the state database. Dated by the day the reader learned it; nothing on this desktop uses it.",
+  "store": {
+    "sessions/rollout-2026-01-01T10-00-00-aaaaaaaa-0000-4000-8000-000000000003.jsonl": [
+      {"id": "aaaaaaaa-0000-4000-8000-000000000003", "timestamp": "2026-01-01T10:00:00Z"},
+      {"record_type": "state"},
+      {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run it"}]},
+      {"type": "local_shell_call", "action": {"command": ["false"]}},
+      {"type": "function_call_output", "output": {"success": false, "content": "failed"}}
+    ],
+    "sqlite/state_5.sqlite": {
+      "threads": [{"id": "aaaaaaaa-0000-4000-8000-000000000003", "cwd": "$WORK"}],
+      "stage1_outputs": [{"thread_id": "aaaaaaaa-0000-4000-8000-000000000003", "raw_memory": "Runs fail", "rollout_summary": "One run"}],
+      "thread_goals": [{"thread_id": "aaaaaaaa-0000-4000-8000-000000000003", "objective": "Write tests", "status": "paused"}]
+    }
+  },
+  "saves": [
+    ["session", {"directory": "$WORK"}],
+    ["metadata", {"payload": {"record_type": "state"}}],
+    ["message", {"payload": {"content": [{"text": "Run it"}]}}],
+    ["tool_call", {"payload": {"action": {"command": ["false"]}}}],
+    ["tool_result", {"payload": {"output": {"content": "failed"}}}],
+    ["memory", {"raw_memory": "Runs fail"}],
+    ["goal", {"objective": "Write tests"}]
+  ]
+}

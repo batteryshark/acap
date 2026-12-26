@@ -1,0 +1,34 @@
+{
+  "about": "A compaction lists the subagents started so far: field 30.20, called subagent_snapshots in the schema inside the program (1.6.4). Records name no version.",
+  "store": {
+    "conversations/aaaaaaaa-0000-4000-8000-000000000006.db": {
+      "trajectory_metadata_blob": [{"id": "main", "data": {"protobuf": {"1": {"1": "file://$WORK"}}}}],
+      "steps": [
+        {"idx": 0, "step_type": 23, "status": 3, "step_format": 0, "has_subtrajectory": 0, "metadata": null, "error_details": null,
+          "step_payload": {"protobuf": {"1": 23, "4": 3, "30": {"1": 2, "5": "Two helpers looked at the code", "11": 0, "12": 9,
+            "20": [
+              {"4": {"1": "research", "2": "Reads the docs"}, "8": 0,
+                "5": {"1": "aaaaaaaa-0000-4000-8000-000000000007", "2": "file://$WORK/transcript.jsonl", "3": "file://$WORK"}},
+              {"4": {"1": "self", "2": "Runs the tests"}, "8": 1,
+                "5": {"1": "aaaaaaaa-0000-4000-8000-000000000007", "2": "file://$WORK/transcript.jsonl", "3": "file://$WORK"}}
+            ], "24": 1, "27": 2}}}}
+      ]
+    },
+    "conversations/aaaaaaaa-0000-4000-8000-000000000007.db": {
+      "trajectory_metadata_blob": [{"id": "main", "data": {"protobuf": {"1": {"1": "file://$WORK"}}}}],
+      "steps": [
+        {"idx": 0, "step_type": 15, "status": 3, "step_format": 0, "has_subtrajectory": 0, "metadata": null, "error_details": null,
+          "step_payload": {"protobuf": {"1": 15, "20": {"1": "Read them"}}}}
+      ]
+    }
+  },
+  "saves": [
+    ["project", {}],
+    ["session", {}],
+    ["compaction", {"payload": {"text": "Two helpers looked at the code", "subagents": [
+      {"type": "research", "role": "Reads the docs", "conversation_id": "aaaaaaaa-0000-4000-8000-000000000007", "running": false},
+      {"type": "self", "role": "Runs the tests", "running": true}]}}],
+    ["session", {}],
+    ["message", {"payload": {"text": "Read them"}}]
+  ]
+}

@@ -12,7 +12,7 @@ import re
 import sqlite3
 
 from ..archive import Event
-from ..scope import hold, mask_credentials
+from ..scope import hold, mask_credentials, screened, unread, withhold
 from . import opencode_events
 from .streams import native_bytes
 
@@ -25,6 +25,23 @@ V2 = {
 }
 
 
+# Command output that a record points to.
+SHELL_FILE = re.compile(r"/shell/(\w+/sh_\w+\.out)")
+# Tables with a session_id that the reader handles, or that only point to content kept elsewhere.
+TABLES = {"session_message", "session_part", "session_inbox", "instruction_entry", "instruction_state",
+          "artifact", "blob_ref", "blob_ref_v2", "blob_v2", "session_asset"}
+
+
+def switched(data):
+    """The directories a location-switched message moved to and from."""
+    switch = json.loads(data)
+    paths = [switch["location"]["directory"]]
+    if "previous" in switch:  # Seen since 2026-12-21: the old location is wrapped like the new one.
+        previous = switch["previous"]
+        paths.append(previous.get("location", previous)["directory"])
+    return paths
+
+
 def locations(db, scope, counts, prior):
     allowed = {}
     for row in db.execute("""
@@ -33,6 +50,9 @@ def locations(db, scope, counts, prior):
         FROM session_v2 s LEFT JOIN project p ON p.id=s.project_id
     """):
         sid = row["id"]
+        if sid and scope.all_work:  # Where it ran is a detail here, not a condition.
+            allowed[sid] = dict(row)
+            continue
         if not sid or not row["worktree"] or row["workspace_id"]:
             counts["unknown_location"] += 1
             continue
@@ -58,21 +78,20 @@ def locations(db, scope, counts, prior):
         if sid not in allowed:
             continue
         try:
-            switch = json.loads(row["data"])
-            paths = [switch["location"]["directory"]]
-            if "previous" in switch:
-                paths.append(switch["previous"]["directory"])
+            paths = switched(row["data"])
             if all(scope.allows(p) for p in paths):
-                allowed[sid].setdefault("start", paths[-1] if "previous" in switch else None)
+                allowed[sid].setdefault("start", paths[1] if len(paths) > 1 else None)
                 continue
-        except (ValueError, TypeError, KeyError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             pass
+        if scope.all_work:
+            continue
         del allowed[sid]
         counts["unknown_location"] += 1
 
     # Forks can replay a prefix. Ordinary workers qualify independently.
-    while missing := [s for s, row in allowed.items()
-                      if row["fork_session_id"] and row["fork_session_id"] not in allowed]:
+    while missing := [s for s, row in allowed.items() if not scope.all_work
+                      and row["fork_session_id"] and row["fork_session_id"] not in allowed]:
         for sid in missing:
             del allowed[sid]
             counts["unresolved_fork"] += 1
@@ -91,70 +110,83 @@ def tool_output(root, name):
 
 def decode_row(row, scope, allowed, counts, root, directory, *, data=None):
     table = row["origin"]
-    try:
-        if data is None:
+    if data is None:
+        try:
             data = json.loads(row["data"])
-        if not isinstance(data, dict):
-            raise ValueError
-        if data.get("name") == "openchamber_secret":
-            counts["credential"] += 1
-            return
-        metadata = data.get("metadata") or {}
-        if not scope.all_work and row["type"] == "synthetic" and metadata.get("source") in (
-            "subagent", "openchamber-session", "openchamber-operator-child"
-        ) and not any(metadata.get(k) in allowed for k in ("childID", "sessionID", "parentSessionID")):
-            counts["relay"] += 1
-            return
-        if not scope.all_work and data.get("name") == "subagent":
-            state = data["state"]
-            if state["status"] == "completed" and not state.get("metadata", {}).get("sessionID"):
-                counts["relay"] += 1
-                return
-        decoded = list(opencode_events.decode(table, row["type"], data))
-        if not decoded:
-            raise ValueError
-        masked = False
-        for kind, payload in decoded:
-            policy = scope.tools if kind in ("tool_call", "tool_result") else scope
-            reason = hold(payload, policy, allowed, directory)
-            if scope.all_work and reason == "credential":
-                for key in ("input", "content", "metadata", "error", "text", "description", "summary"):
-                    if key in payload:
-                        payload[key] = mask_credentials(payload[key])
-                masked = True
-                reason = hold(payload, policy, allowed, directory)
-            if reason:
-                counts[reason] += 1
-                return
-        metadata = data.get("state", {}).get("metadata", {})
-        if metadata.get("outputPath"):
-            try:
-                output = tool_output(root, metadata["outputPath"])
-            except (OSError, ValueError, TypeError, RuntimeError):
-                counts["missing_output"] += 1
-            else:
-                reason = hold(output, scope, allowed, directory)
-                if scope.all_work and reason == "credential":
-                    output = mask_credentials(output)
-                    masked = True
-                    reason = hold(output, scope, allowed, directory)
-                if reason:
-                    counts[reason] += 1
-                    return
-                decoded[-1][1]["full_output"] = output
-        elif metadata.get("truncated"):
-            counts["truncated"] += 1
-        if masked:
-            counts["masked_tool" if row["type"] == "tool" else "masked_message"] += 1
+        except (ValueError, TypeError, RecursionError):
+            data = row["data"]
+    if not isinstance(data, dict):
+        data = {"data": data}
+    if data.get("name") == "openchamber_secret":
+        counts["credential"] += 1
+        return
+    metadata = data.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    if not scope.all_work and row["type"] == "synthetic" and metadata.get("source") in (
+        "subagent", "openchamber-session", "openchamber-operator-child"
+    ) and not any(metadata.get(k) in allowed for k in ("childID", "sessionID", "parentSessionID")):
+        counts["relay"] += 1
+        return
+
+    state = data.get("state") if row["type"] == "tool" else None
+    try:
+        decoded, unknown = opencode_events.read(table, row["type"], data)
+        metadata = state.get("metadata", {}) if state else {}
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         counts["unreadable"] += 1
-        return
+        decoded, unknown, metadata = [("unknown", {"type": row["type"]})], data, {}
+    else:
+        if unknown:
+            counts["unknown_field"] += 1
+    if not scope.all_work and data.get("name") == "subagent":
+        if isinstance(state, dict) and state.get("status") == "completed" and not metadata.get("sessionID"):
+            counts["relay"] += 1
+            return
+    masked = False
+    if unknown:
+        # An unknown part can still show that the record belongs to other work.
+        unknown, masked, reason = screened(withhold(unknown), scope, lambda v: hold(v, scope, allowed, directory))
+        if reason in ("relay", "location"):
+            counts[reason] += 1
+            return
+        unknown = {"withheld": reason} if scope.all_work and reason else unread(unknown, scope)
+    for i, (kind, payload) in enumerate(decoded):
+        policy = scope.tools if kind in ("tool_call", "tool_result") else scope
+        payload, found, reason = screened(payload, scope, lambda v: hold(v, policy, allowed, directory))
+        masked = masked or found
+        if reason:
+            counts[reason] += 1
+            if not scope.all_work:
+                return
+            decoded, unknown, metadata = [("unknown", {"type": row["type"]})], {"withheld": reason}, {}
+            break
+        decoded[i] = kind, payload
+    if metadata.get("outputPath"):
+        try:
+            output = tool_output(root, metadata["outputPath"])
+        except (OSError, ValueError, TypeError, RuntimeError):
+            counts["missing_output"] += 1
+        else:
+            output, found, reason = screened(output, scope, lambda v: hold(v, scope, allowed, directory))
+            masked = masked or found
+            if reason:
+                counts[reason] += 1
+                if not scope.all_work:
+                    return
+                output = "[withheld: a credential that can't be masked]"
+            decoded[-1][1]["full_output"] = output
+    elif metadata.get("truncated"):
+        counts["truncated"] += 1
+    if masked:
+        counts["masked_tool" if row["type"] == "tool" else "masked_message"] += 1
 
     records = []
     for kind, payload in decoded:
         detail = {"type": row["type"], "created": row["time_created"], "payload": payload}
         if masked:
             detail["credential_masked"] = True
+        if unknown:
+            detail["not_understood"] = unknown
         if row["call_id"]:
             detail["call_id"] = row["call_id"]
         slot = "result" if kind == "tool_result" else ""
@@ -206,10 +238,7 @@ def inline_parts(message, content):
     # Mac 2026-12-19: builds 2.0.23–2.2.5 stored ordered parts in the
     # assistant row. Provider replay was called state (text) or providerState.
     for ordinal, part in enumerate(content):
-        if not isinstance(part, dict):
-            yield None, None
-            continue
-        part = part.copy()
+        part = part.copy() if isinstance(part, dict) else {"data": part}
         kind = part.get("type")
         if kind in ("reasoning", "text") and "state" in part and "native" not in part:
             part["native"] = part.pop("state")
@@ -230,49 +259,52 @@ def conversation(db, sid, scope, allowed, counts, root, tables):
     directory = allowed[sid].get("start", allowed[sid]["directory"])
     for message in messages:
         if message["type"] == "location-switched":
-            # Already validated under the same SQLite read transaction.
-            directory = json.loads(message["data"])["location"]["directory"]
+            try:
+                directory = switched(message["data"])[0]
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass  # Checked in locations(), so only possible in all-work mode.
         data = None
         inline = []
         if message["type"] == "assistant":
             try:
                 data = json.loads(message["data"])
             except (ValueError, TypeError, RecursionError):
-                counts["unreadable"] += 1
-                continue
+                pass
             if isinstance(data, dict):
                 data.pop("providerState", None)
                 if isinstance(data.get("content"), list) and data["content"]:
                     inline = data["content"]
                     data["content"] = []
         # Parts inherit their message's provenance, including a denied relay.
-        header = decode_row(message, scope, allowed, counts, root, directory, data=data)
-        if not header:
+        header = decode_row(message, scope, allowed, counts, root, directory, data=data) or []
+        if not header and not scope.all_work:
             continue
         rows = db.execute("""
             SELECT 'session_part' AS origin, session_id, message_id AS id,
                    ? AS seq, ordinal, type, call_id, time_created, data
             FROM session_part WHERE session_id=? AND message_id=? ORDER BY ordinal
-        """, (message["seq"], sid, message["id"]))
-        if inline and rows.fetchone() is not None:
+        """, (message["seq"], sid, message["id"])).fetchall()
+        if inline and rows:
             counts["ambiguous_parts"] += 1
-            continue
+            if not scope.all_work:
+                continue
+            data = {"content": withhold(mask_credentials(inline))}
+            yield Event(sid, message["id"], -1, "unknown", message["seq"],
+                        {"type": "assistant", "not_understood": data}, "inline")
+            inline = []
         yield from header
         mixed = False
         parts = inline_parts(message, inline) if inline else ((row, None) for row in rows)
         for part, content in parts:
-            if part is None:
-                counts["unreadable"] += 1
-                mixed = True
-                continue
             records = decode_row(part, scope, allowed, counts, root, directory, data=content)
             if records:
                 yield from records
             else:
                 mixed = True
 
-        expected = {file["uri"] for file in header[0].data["payload"].get("files", []) if "uri" in file}
-        for digest, mime, body in attachments(db, root, message, tables, mixed, counts):
+        files = header[0].data["payload"].get("files", []) if header else []
+        expected = {file["uri"] for file in files if "uri" in file}
+        for digest, mime, body in attachments(db, root, message, tables, mixed and not scope.all_work, counts):
             expected.discard("media:" + digest)
             if scope.stub_media:
                 payload = {"mime": mime, "sha256": sha256(body).hexdigest(), "bytes": len(body)}
@@ -299,14 +331,20 @@ def instructions(db, sid, scope, allowed, counts):
             seen.add(key)
             blob, = db.execute("SELECT value FROM instruction_blob WHERE hash=?", (key,)).fetchone()
             entries = json.loads(blob)
+            if scope.all_work and not isinstance(entries, list):
+                entries = [entries]
             if not isinstance(entries, list):
                 raise ValueError
             for i, entry in enumerate(entries):
                 if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
-                    raise ValueError
-                if not scope.allows(entry.get("path")):
+                    if not scope.all_work:
+                        raise ValueError
+                    entry = {"not_understood": withhold(entry if isinstance(entry, dict) else {"entry": entry})}
+                elif not scope.all_work and not scope.allows(entry.get("path")):
                     counts["instruction_location"] += 1
-                elif reason := hold(entry, scope, allowed):
+                    continue
+                entry, _, reason = screened(entry, scope, lambda v: hold(v, scope, allowed))
+                if reason:
                     counts[reason] += 1
                 else:
                     yield Event(sid, "core/instructions", i, "instruction", -1, entry, position)
@@ -328,19 +366,65 @@ def inbox(db, sid, scope, allowed, counts):
         item = dict(row)
         try:
             payload = item["payload"] = json.loads(item["payload"])
-            if (item["type"] != "synthetic" or not isinstance(payload, dict)
+            if scope.all_work:
+                pass
+            elif (item["type"] != "synthetic" or not isinstance(payload, dict)
                     or payload.keys() - {"text", "description", "metadata"}
                     or not isinstance(payload.get("text"), str)
                     or payload["metadata"]["source"] != "shell"
                     or not isinstance(item["id"], str) or not isinstance(item["enqueued_seq"], int)):
                 raise ValueError
-            if reason := hold(item, scope, allowed):
+            item, _, reason = screened(item, scope, lambda v: hold(v, scope, allowed))
+            if reason:
                 counts[reason] += 1
                 continue
         except (ValueError, TypeError, KeyError, RecursionError):
             counts["unsupported_session_inbox"] += 1
             continue
         yield Event(sid, item["id"], -1, "queued", item["enqueued_seq"], item, "inbox")
+
+
+def shell_output(db, root, scope, allowed, counts):
+    """Full command output. A tool result holds a cut-off copy, and OpenCode deletes these files after a week."""
+    seen = set()
+    for sid, part in db.execute("""
+        SELECT session_id, data FROM session_part WHERE instr(data, '/shell/') > 0 ORDER BY rowid
+    """):
+        for name in SHELL_FILE.findall(part):
+            path = root / "shell" / name
+            if name in seen or not path.is_file():
+                continue
+            seen.add(name)
+            try:
+                data = {"name": path.name, "text": native_bytes(path).decode(errors="replace")}
+            except (OSError, ValueError, RuntimeError):
+                counts["missing_output"] += 1
+                continue
+            data, _, reason = screened(data, scope, lambda v: hold(v, scope, allowed))
+            if reason:
+                counts[reason] += 1
+                continue
+            yield Event(sid, path.name, -1, "artifact", -1, data, "shell")
+
+
+def other_tables(db, tables, allowed, scope, counts):
+    """A table of session records this version has never seen. Save its rows as they are."""
+    for table in sorted(tables - TABLES - V2.keys()):
+        columns = db.execute(f'PRAGMA table_info("{table}")').fetchall()
+        if "session_id" not in {c["name"] for c in columns}:
+            continue
+        keys = [c["name"] for c in columns if c["pk"]]
+        for number, row in enumerate(db.execute(f'SELECT * FROM "{table}"')):
+            row = dict(row)
+            # A job is background work that a session started. We know that one.
+            kind, field = ("metadata", "payload") if table == "job" else ("unknown", "not_understood")
+            data = {"type": table, field: withhold(row)}
+            data, _, reason = screened(data, scope, lambda v: hold(v, scope, allowed))
+            if reason:
+                counts[reason] += 1
+                data = {"type": table, "not_understood": {"withheld": reason}}
+            item = ":".join(str(row[k]) for k in keys) if keys else str(number)
+            yield Event(str(row["session_id"] or ""), f"{table}:{item}", -1, kind, -1, data)
 
 
 def read(path, scope, counts, prior):
@@ -379,8 +463,9 @@ def read(path, scope, counts, prior):
                 projects.add(project)
                 info = dict(db.execute("""
                     SELECT worktree, name, vcs, time_created FROM project WHERE id=?
-                """, (project,)).fetchone())
-                if reason := hold(info, scope, allowed):
+                """, (project,)).fetchone() or {"worktree": row["directory"]})
+                info, _, reason = screened(info, scope, lambda v: hold(v, scope, allowed))
+                if reason:
                     counts[reason] += 1
                 else:
                     yield Event("", project, -1, "project", -1, info)
@@ -399,7 +484,11 @@ def read(path, scope, counts, prior):
                     session[field] = row[field]
                 elif row[field]:
                     counts["relay"] += 1
-            if reason := hold(session, scope, allowed, row["directory"]):
+            session, masked, reason = screened(session, scope, lambda v: hold(v, scope, allowed, row["directory"]))
+            if masked:
+                session["credential_masked"] = True
+                counts["masked_message"] += 1
+            if reason:
                 counts[reason] += 1
             else:
                 yield Event(sid, "", -1, "session", -1, session)
@@ -417,8 +506,8 @@ def read(path, scope, counts, prior):
                 for entry in db.execute("""
                     SELECT key, value, removed, time_created FROM instruction_entry WHERE session_id=?
                 """, (sid,)):
-                    instruction = dict(entry)
-                    if reason := hold(instruction, scope, allowed):
+                    instruction, _, reason = screened(dict(entry), scope, lambda v: hold(v, scope, allowed))
+                    if reason:
                         counts[reason] += 1
                     else:
                         yield Event(sid, entry["key"], -1, "instruction", -1, instruction, "instruction")
@@ -435,3 +524,6 @@ def read(path, scope, counts, prior):
                 "SELECT 1 FROM artifact WHERE session_id=? LIMIT 1", (sid,)
             ).fetchone():
                 counts["unsupported_artifact"] += 1
+        if scope.all_work:
+            yield from other_tables(db, tables, allowed, scope, counts)
+            yield from shell_output(db, path.parent, scope, allowed, counts)
