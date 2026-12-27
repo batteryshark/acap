@@ -39,7 +39,9 @@ qualify independently under `~/Projects`. The default is off.
 
 Readers filter recognizable credentials, encrypted reasoning and opaque
 provider data. They can't reliably identify secrets in arbitrary text,
-binary attachments or encoded output. A scan with zero reported gaps
+binary attachments or encoded output. Path checks on shell commands are
+also best effort: indirect forms such as `cd "$DIR"`, `bash -lc "..."`
+and `grep -r x .` can still get through. A scan with zero reported gaps
 isn't a guarantee that the result is safe to share.
 
 When a harness starts using a format ACap doesn't know, the rest of the record

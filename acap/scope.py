@@ -355,9 +355,9 @@ def command_paths(command):
         # A URI query (e.g. ?mode=ro) is not an option assignment.
         arg = word.partition("=")[2] if "=" in word and not word.startswith("file:") else word
         if arg and "://" not in arg and ("/" in arg or os.sep in arg or previous in ("cd", "pushd")):
-            yield arg
+            yield arg, previous in ("cd", "pushd")
         elif arg.startswith("file:"):
-            yield arg
+            yield arg, False
         previous = word
 
 
@@ -371,6 +371,13 @@ def hold(value, scope, allowed, directory=None):
             return "unreadable"
         if reason := hold(text, scope, allowed, directory):
             return reason
+        base = directory
+        if not scope.all_work:
+            for key, field in value.items():
+                if (isinstance(key, str) and isinstance(field, str) and field
+                        and key.lower().replace("_", "").replace("-", "") in {"cwd", "workdir", "workingdirectory"}):
+                    base = os.path.join(directory or "", os.path.expanduser(field))
+                    break
         for key, field in value.items():
             name = key.lower().replace("_", "").replace("-", "")
             if name in SECRET_FIELDS and field:
@@ -383,8 +390,12 @@ def hold(value, scope, allowed, directory=None):
                 return "location"
             if not scope.all_work and name in {"cmd", "command", "commandline"}:
                 try:
-                    if any(not allowed_path(p, scope, directory) for p in command_paths(field)):
-                        return "location"
+                    bases = [base]
+                    for path, moves in command_paths(field):
+                        if any(not allowed_path(path, scope, b) for b in bases):
+                            return "location"
+                        if moves:
+                            bases.append(os.path.join(bases[-1] or "", os.path.expanduser(path)))
                 except ValueError:
                     return "location"
             reason = hold(key, scope, allowed) or hold(field, scope, allowed, directory)

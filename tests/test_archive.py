@@ -84,3 +84,14 @@ class Recovery(unittest.TestCase):
             self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
             self.assertEqual(db.execute("SELECT saved,finished FROM scans").fetchone(), (0, None))
             self.assertEqual(db.execute("SELECT count(*) FROM revisions").fetchone(), (0,))
+
+    def test_unstorable_value_is_counted_and_the_rest_is_saved(self):
+        first, last = messages(2)
+        bad_name = archive.Event("", "project", -1, "memory", -1, {}, "memory:\udcff.md")
+        bad_number = archive.Event("lead", "call", 0, "tool_call", 0, {"n": float("inf")})
+        with archive.writer(self.store) as db:
+            result = archive.capture(db, "fixture", [first, bad_name, bad_number, last],
+                                     Counter(), location="test")
+            self.assertEqual((result["checked"], result["saved"], result["counts"]),
+                             (4, 2, {"unstorable": 2}))
+            self.assertIsNotNone(db.execute("SELECT finished FROM scans").fetchone()[0])

@@ -133,6 +133,26 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(hold(value, scope, {}, self.projects), "location", value)
         self.assertIsNone(hold({"cmd": "cat 'src/input.txt'"}, scope, {}, self.projects))
 
+    def test_command_paths_respect_workdir_and_cd(self):
+        pkg = self.projects / "pkg"
+        deny = pkg / "private"
+        deny.mkdir(parents=True)
+        scope = Scope([self.projects], [deny])
+        for value in (
+            {"command": "cat private/notes", "workdir": str(pkg)},
+            {"workdir": str(pkg), "command": "cat private/notes"},
+            {"command": "cat private/notes", "workdir": "pkg"},
+            {"command": "cd pkg && cat private/notes"},
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(hold(value, scope, {}, self.projects), "location")
+        top_deny = self.projects / "private"
+        top_deny.mkdir()
+        scope_top = Scope([self.projects], [top_deny])
+        self.assertIsNone(
+            hold({"command": "cat private/notes", "workdir": "pkg"}, scope_top, {}, self.projects)
+        )
+
     def test_secret_regex_avoids_ordinary_code_false_positives(self):
         scope = Scope([self.projects], [self.projects / "private"])
         for benign in (
