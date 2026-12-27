@@ -160,7 +160,12 @@ def capture(db, source, events, counts, *, location, batch_size=512):
     with db:
         for event in events:
             checked += 1
-            if append(db, scan, source, event):
+            try:
+                changed = append(db, scan, source, event)
+            except ValueError:  # Text or a number that SQLite or JSON cannot hold.
+                counts["unstorable"] += 1
+                continue
+            if changed:
                 saved += 1
                 if saved % batch_size == 0:
                     commit(False)

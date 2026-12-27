@@ -114,6 +114,7 @@ sessions fell outside the selected scope. Neither count contributes to
 | `masked_tool` / `masked_message` | Linux all-work mode kept an OpenCode tool interaction or other conversation row with credential masking. |
 | `unsupported_session_inbox` | An unrecognized inbox layout or entry. Supported synthetic shell notifications have kind `queued`, slot `inbox`; the sequence is enqueue order, not delivery. |
 | `unknown_field` / `unreadable` | A new format. The record is saved, with the part ACap doesn't know under `not_understood`. A record that is new as a whole has kind `unknown`. Once a reader learns the format, the next capture adds the proper version as a revision. |
+| `unstorable` | An event could not be encoded for SQLite or JSON (look for a file name that is not valid UTF-8). The rest of the scan still finishes. |
 | `location` | A work location, tool operand, or recognized path reference failed a scope check. A session can qualify while individual calls do not. |
 | `relay` | A referenced session could not be verified in scope. This includes IDs mentioned in tool results. |
 
