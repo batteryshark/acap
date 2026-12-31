@@ -85,15 +85,29 @@ own records, including messages, tool calls, failures, attachments and
 memories it can attribute to that work. It doesn't walk your project
 looking for files to back up.
 
+To keep a project out of your main (and synced) archive while still capturing
+it into its own local SQLite archive, add an `[isolated.<name>]` section:
+
+```toml
+[isolated.experiment]
+archive = "~/.local/share/acap-isolated/experiment"
+roots = ["~/_untracked/experiment"]
+```
+
+Isolated roots are automatically excluded from the main archive and never sent
+by `acap sync`. If an isolated root lives inside an excluded parent folder (such
+as `~/_untracked`), only that root is carved out; siblings remain excluded.
+Use `--isolated <name>` with `capture`, `run`, `status` or `snapshot` to operate
+on one isolated archive at a time.
+
 On a dedicated Linux account where every project is work, set `all_work = true`
-before `[sources]` instead of `roots` and `exclude`. This also keeps recorded
-tool paths and session references outside the current project. See
+before `[sources]` instead of `roots`, `exclude` and `isolated`. This also keeps
+recorded tool paths and session references outside the current project. See
 [what gets masked](SECURITY.md#choose-the-scope-before-capture).
 
 Start with one project. `claude-cli` includes Desktop sessions saved in
-the same store. On macOS, work must be under `~/Projects`. **The first
-capture writes history.** Check your [exclusions](SECURITY.md#choose-the-scope-before-capture)
-before you run it.
+the same store. **The first capture writes history.** Check your
+[exclusions](SECURITY.md#choose-the-scope-before-capture) before you run it.
 
 ```sh
 python -m acap --config work.toml capture

@@ -23,6 +23,15 @@ def _mac_fold(value):
     return unicodedata.normalize("NFKC", value).casefold()
 
 
+def _deny_pattern(prefix, carved=(), *, ignore_case=False):
+    flags = re.I if ignore_case else 0
+    if not carved:
+        return re.compile(re.escape(prefix) + _PATH_END, flags)
+    sep = "" if prefix.endswith("/") else "/"
+    tails = "|".join(re.escape(rel) + _PATH_END for rel in sorted(carved))
+    return re.compile(re.escape(prefix) + rf"(?!{re.escape(sep)}(?:{tails}))" + _PATH_END, flags)
+
+
 def _has_no_symlinks(path):
     # Resolving only the final target misses links passing through a denied
     # tree and back out. A missing historical suffix is still admissible.
@@ -42,7 +51,8 @@ def _has_no_symlinks(path):
 
 
 class Scope:
-    def __init__(self, roots, exclude, *, all_work=False, external_tools=False, stub_media=False):
+    def __init__(self, roots, exclude, *, all_work=False, external_tools=False, stub_media=False,
+                 inherited_exclude=()):
         if type(all_work) is not bool or (all_work and sys.platform != "linux"):
             raise ValueError("all_work must be a boolean and can only be enabled on Linux")
         if type(external_tools) is not bool or (external_tools and sys.platform != "darwin"):
@@ -52,7 +62,7 @@ class Scope:
         self.all_work = all_work
         self.stub_media = stub_media
         if all_work:
-            if roots is not None or exclude:
+            if roots is not None or exclude or inherited_exclude:
                 raise ValueError("choose all_work or roots/exclude, not both")
             roots = ()
         elif roots is None:
@@ -72,21 +82,50 @@ class Scope:
                 target.add(path)
                 if not self.mac_home or target is self.excluded:
                     target.add(path.resolve())
-        self.denied_text = []
         if self.mac_home:
             self.excluded = {Path(_mac_fold(str(p))) for p in self.excluded}
+        inherited = set()
+        for path in inherited_exclude:
+            if not path.is_absolute() or ".." in path.parts:
+                raise ValueError("use absolute work directories without '..'")
+            inherited.add(path)
+            inherited.add(path.resolve())
+        if self.mac_home:
+            inherited = {Path(_mac_fold(str(p))) for p in inherited}
+        root_pairs = [(Path(_mac_fold(str(r))), r) if self.mac_home else (r, r) for r in self.roots]
+        self.ancestor_excluded = []
+        for path in inherited:
+            if path in self.excluded:
+                continue
+            carved = [(rcmp, rorig) for rcmp, rorig in root_pairs if rcmp.is_relative_to(path)]
+            if not carved:
+                self.excluded.add(path)
+            elif not any(rcmp == path for rcmp, _ in carved):
+                self.ancestor_excluded.append((
+                    path,
+                    tuple(rorig for _, rorig in carved),
+                    tuple(rcmp.relative_to(path).as_posix() for rcmp, _ in carved),
+                ))
+        self.denied_text = []
+        if self.mac_home:
             home = Path(_mac_fold(str(self.mac_home)))
             for p in self.excluded:
                 if p.is_relative_to(home):
                     alias = Path("~") / p.relative_to(home)
-                    self.denied_text.append(re.compile(re.escape(str(alias)) + _PATH_END))
+                    self.denied_text.append(_deny_pattern(str(alias)))
+            for p, _, rels in self.ancestor_excluded:
+                if p.is_relative_to(home):
+                    alias = Path("~") / p.relative_to(home)
+                    self.denied_text.append(_deny_pattern(str(alias), rels))
             folders = "|".join(map(re.escape, sorted(_MAC_DENIED)))
             self.denied_text.append(re.compile(rf"""(?:^|[/\s'"`=:])(?:{folders})""" + _PATH_END))
         if os.name == "nt":
-            self.denied_text.extend(re.compile(re.escape(p.as_posix()) + _PATH_END, re.I)
-                                    for p in self.excluded)
+            self.denied_text.extend(_deny_pattern(p.as_posix(), ignore_case=True) for p in self.excluded)
+            self.denied_text.extend(_deny_pattern(p.as_posix(), rels, ignore_case=True)
+                                    for p, _, rels in self.ancestor_excluded)
         else:
-            self.denied_text.extend(re.compile(re.escape(str(p)) + _PATH_END) for p in self.excluded)
+            self.denied_text.extend(_deny_pattern(str(p)) for p in self.excluded)
+            self.denied_text.extend(_deny_pattern(str(p), rels) for p, _, rels in self.ancestor_excluded)
 
         # Only pass this view to recorded tool payloads after admission.
         # Keep named exclusions, alias checks and the same relay checks.
@@ -121,6 +160,9 @@ class Scope:
                 return False
             if any(folded.is_relative_to(p) for p in self.excluded):
                 return False
+            if any(folded.is_relative_to(p) and not any(path.is_relative_to(r) for r in carved)
+                   for p, carved, _ in self.ancestor_excluded):
+                return False
             return _has_no_symlinks(path)
         try:
             canonical = path.resolve()
@@ -128,6 +170,9 @@ class Scope:
             return False
         for observed in (path, canonical):
             if any(observed.is_relative_to(p) for p in self.excluded):
+                return False
+            if any(observed.is_relative_to(p) and not any(observed.is_relative_to(r) for r in carved)
+                   for p, carved, _ in self.ancestor_excluded):
                 return False
             if self.roots and not any(observed.is_relative_to(p) for p in self.roots):
                 return False

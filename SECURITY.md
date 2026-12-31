@@ -24,8 +24,8 @@ writing. An assignment can mask the rest of a line. A masked tool marks
 both records `credential_masked`; counts use `masked_tool` per interaction
 and `masked_message` per other affected row. Treat this archive as sensitive.
 
-On macOS, ACap restricts work to `~/Projects`, rejects symlinked work paths
-and excludes `_planner`, iCloud Drive and Mobile Documents trees. On Windows
+On macOS, ACap excludes `~/Library`, rejects symlinked work paths and
+excludes `_planner`, iCloud Drive and Mobile Documents trees. On Windows
 it skips work paths through junctions and other reparse points. On Linux
 and Windows it checks both the observed work path and its resolved target.
 A link that's already gone may be impossible to reconstruct.
@@ -35,7 +35,16 @@ the session roots in recorded tool inputs, outputs and successful Claude
 hook commands. The reader still
 checks exclusions, aliases, credentials and cross-session references.
 It never opens those operands. Session and worker locations still have to
-qualify independently under `~/Projects`. The default is off.
+qualify independently under the configured scope. The default is off.
+
+`[isolated.<name>]` sections route their `roots` into separate, local-only
+archives with their own SQLite databases. Isolated roots are automatically
+added to the main archive's exclusions and text checks, and isolated archives
+inherit the top-level `exclude` list plus all other isolated roots (carving out
+only their own `roots` from an excluded ancestor directory, while keeping
+siblings excluded). Mixed sessions spanning main and isolated roots are held
+out of both archives. `acap sync` only transfers the main `archive` and never
+sends isolated archives.
 
 Readers filter recognizable credentials, encrypted reasoning and opaque
 provider data. They can't reliably identify secrets in arbitrary text,
