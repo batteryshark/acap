@@ -325,3 +325,18 @@ class Claude(unittest.TestCase):
         })
         tr_ev = next(e for e in events if e.kind == "tool_result")
         self.assertEqual(tr_ev.data["payload"]["content"][1]["source"]["type"], "stub")
+
+    def test_known_subagent_sidecars_and_ds_store_are_not_gaps(self):
+        (self.root / ".DS_Store").write_bytes(b"finder")
+        (self.project / ".DS_Store").write_bytes(b"finder")
+        self.workers.mkdir(parents=True, exist_ok=True)
+        (self.workers / ".DS_Store").write_bytes(b"finder")
+        (self.workers / "agent-a.prefix.json").write_text('{"v":1,"by":{},"outlines":{},"state":{}}')
+        mc = self.workers / "model-calls"
+        mc.mkdir()
+        (mc / "req.jsonl.record").write_text('{"type":"attachment"}\n')
+        wf = self.workers / "workflows/run1"
+        wf.mkdir(parents=True)
+        (wf / "agent-b.prefix.json").write_text('{"v":1,"by":{},"outlines":{},"state":{}}')
+        self.scan()
+        self.assertEqual(self.counts, {"sessions": 1})

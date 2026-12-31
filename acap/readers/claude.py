@@ -187,6 +187,8 @@ class Log:
 
 def discover(project, counts):
     for p in entries(project, counts):
+        if p.name == ".DS_Store":
+            continue
         if p.suffix == ".jsonl":
             if p.stem.startswith("agent-"):  # legacy layout
                 owner = next((r["sessionId"] for _, r in json_rows(p, Counter())
@@ -200,18 +202,24 @@ def discover(project, counts):
         elif p.is_dir() and p.name != "memory":
             agents = p / "subagents"
             for worker in entries(agents, counts):
+                if worker.name == ".DS_Store":
+                    continue
                 if worker.match("agent-*.jsonl"):
                     yield Log(worker, project, p.name, worker.stem[6:])
                 elif worker.name == "workflows":
                     for run in entries(worker, counts):
                         for file in entries(run, counts):
+                            if file.name == ".DS_Store":
+                                continue
                             if file.match("agent-*.jsonl"):
                                 yield Log(file, project, p.name, file.stem[6:], run.name)
                             elif file.name == "journal.jsonl":
                                 yield Log(file, project, p.name, run=run.name)
-                            elif not file.name.endswith(".meta.json"):
+                            elif not file.name.endswith((".meta.json", ".prefix.json")):
                                 counts["unsupported_transcript"] += 1
-                elif not worker.name.endswith(".meta.json"):
+                elif worker.name == "model-calls" and worker.is_dir():
+                    continue
+                elif not worker.name.endswith((".meta.json", ".prefix.json")):
                     counts["unsupported_transcript"] += 1
 
 
@@ -258,6 +266,8 @@ def inventory(root, pointers, scope, counts):
     ambiguous, rejected = set(), set()
     occurrences = Counter()
     for project in entries(root, counts):
+        if project.name == ".DS_Store":
+            continue
         if not project.is_dir():
             counts["unsupported_transcript"] += 1
             continue

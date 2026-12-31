@@ -4,6 +4,7 @@ from hashlib import sha256
 from itertools import islice
 import json
 import os
+import shutil
 import stat
 import subprocess
 
@@ -37,6 +38,16 @@ def store_files(folder, counts):
             yield path
 
 
+def _zstd_bin():
+    found = shutil.which("zstd")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"):
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return "zstd"
+
+
 @contextmanager
 def decompressed(raw):
     if zstd is not None:
@@ -48,7 +59,7 @@ def decompressed(raw):
         return
 
     # The decoder inherits this one open file, never a path from a record.
-    with subprocess.Popen(["zstd", "-dcq"], stdin=raw, stdout=subprocess.PIPE,
+    with subprocess.Popen([_zstd_bin(), "-dcq"], stdin=raw, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         with process.stdout as stream:
             yield stream

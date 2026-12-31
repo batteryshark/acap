@@ -120,6 +120,8 @@ def claude_records(path, saved):
     for file in sorted(path.rglob("*")):
         if not file.is_file():
             continue
+        if file.name == ".DS_Store":
+            continue
         changed = file.stat().st_mtime
         project, *middle = file.relative_to(path).parts[:-1] or ("",)
         if middle == ["memory"]:
@@ -129,8 +131,13 @@ def claude_records(path, saved):
             if not saved["file", file.name]:
                 yield "tool output file", (middle[0], file.name), changed, (), None
             continue
+        if "model-calls" in middle:
+            yield "model-call log", None, changed, (), "raw model-call telemetry; messages are saved in the transcript"
+            continue
         if not file.name.endswith((".jsonl", ".jsonl.zst")):
-            if not file.name.endswith(".meta.json") and file.name != "sessions-index.json" and middle[1:] != ["workflows"]:
+            if file.name.endswith(".prefix.json"):
+                yield "prefix cache file", None, changed, (), "prompt-prefix outline cache derived from saved transcripts"
+            elif not file.name.endswith(".meta.json") and file.name != "sessions-index.json" and middle[1:] != ["workflows"]:
                 yield f"{file.suffix or 'other'} file in {middle[-1] if len(middle) > 1 else 'a project'}", None, changed, (), None
             continue
         agent = file.name.split(".")[0]
@@ -185,7 +192,7 @@ def claude_records(path, saved):
 def codex_records(path, saved):
     for folder in ("sessions", "archived_sessions"):
         for file in sorted((path / folder).rglob("*")):
-            if not file.is_file() or not file.stat().st_size:
+            if not file.is_file() or not file.stat().st_size or file.name == ".DS_Store":
                 continue
             if file.suffix == ".zst" and file.with_suffix("").is_file():
                 continue
@@ -332,7 +339,8 @@ def source_problems(db, source, path, known):
             if key and key[0] not in ("shell", "memory"):
                 where[kind].add(key[0])
     for kind, n in missing.most_common():
-        line = f"{n} not saved: {plain([kind]) if re.fullmatch(r'[\w.-]+', kind) else kind}"
+        label = plain([kind]) if re.fullmatch(r"[\w.-]+", kind) else kind
+        line = f"{n} not saved: {label}"
         if where[kind]:
             line += f", in {len(where[kind])} conversation{'s' * (len(where[kind]) > 1)}"
         new = Counter({f: count for f, count in fields[kind].items() if f not in present[kind]})

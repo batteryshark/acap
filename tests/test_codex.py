@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import unittest
 
 from acap import archive
@@ -321,6 +322,7 @@ class Codex(unittest.TestCase):
         self.assertIn("kept", repr(self.data("tool_result")))
         self.assertNotIn("FORBIDDEN", repr(self.data("tool_result")))
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux desktop policy")
     def test_all_work_masks_credentials(self):
         self.scope = Scope(None, [], all_work=True)
         self.rollout("live",
@@ -331,3 +333,20 @@ class Codex(unittest.TestCase):
         self.assertEqual(len(self.data("tool_call")), 1)
         self.assertEqual(len(self.data("tool_result")), 1)
         self.assertTrue(self.data("tool_call")[0]["credential_masked"])
+
+    def test_out_of_scope_project_and_ds_store_are_not_gaps(self):
+        state = self.store("state_5.sqlite", """
+            CREATE TABLE threads(id PRIMARY KEY, cwd, model, project_id);
+            CREATE TABLE projects(id PRIMARY KEY, name, metadata);
+            INSERT INTO projects VALUES('one','fixture','{}'), ('other','FORBIDDEN','{}');
+            CREATE TABLE project_roots(project_id, position, path);
+        """)
+        state.executemany("INSERT INTO project_roots VALUES(?,?,?)",
+                          [("one", 0, str(self.work)), ("other", 0, str(self.private))])
+        state.commit()
+        self.rollout("lead")
+        (self.home / "sessions/.DS_Store").write_bytes(b"finder")
+        self.scan()
+        self.assertEqual(self.counts, {"sessions": 1})
+        self.assertEqual(len(self.data("project")), 1)
+        self.assertNotIn("FORBIDDEN", repr(self.data("project")))

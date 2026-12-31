@@ -33,6 +33,7 @@ def _make_fake_acap(repo_dir: Path, script_body: str, msg: str) -> str:
     ).strip()
 
 
+@unittest.skipIf(os.name == "nt", "POSIX shell wrapper")
 class AutoCaptureTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

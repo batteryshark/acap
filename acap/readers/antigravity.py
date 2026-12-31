@@ -308,14 +308,21 @@ def decode(row, log, counts, scope):
                 counts["truncated"] += 1
         elif content and not step[field]:
             step[field] = content
-        elif content and step[field] not in content and not log.get("truncated_fields"):
+        elif (content and step[field].replace("\r\n", "\n") not in content.replace("\r\n", "\n")
+              and not log.get("truncated_fields") and not re.search(r"<truncated \d+ bytes>", content)):
             counts["log_mismatch"] += 1
         if kind == 132 and not step.get("error") and log.get("error"):
             step["error"] = log["error"]
         if row and kind == 15 and log.get("tool_calls"):
-            rendered = [{"name": c["name"], "args": c["input"]} for c in step["calls"]]
-            if rendered != log["tool_calls"]:
-                counts["log_mismatch"] += 1
+            if not step["calls"]:
+                # Compacted DB planner steps retain only response_id; backfill calls from transcript.
+                step["calls"] = [{"name": c["name"], "call_id": c.get("id", ""),
+                                  "input": c.get("args", {})} for c in log["tool_calls"]]
+                step["_calls_from_log"] = True
+            else:
+                rendered = [{"name": c["name"], "args": c["input"]} for c in step["calls"]]
+                if rendered != log["tool_calls"]:
+                    counts["log_mismatch"] += 1
         if kind == 15 and isinstance(log.get("thinking_summary"), str):
             step["thinking_summary"] = log["thinking_summary"]
         if kind == 15 and isinstance(log.get("thinking"), str) and log["thinking"] and not step.get("thinking"):
@@ -432,7 +439,7 @@ def raw_step(sid, idx, row, log, scope, allowed, directory, counts):
 def conversation(db, brain, scope, allowed, counts, untrusted_parent):
     sid = brain.name
     directory = allowed[sid][0] if allowed[sid] else None
-    pending, stray = {}, []
+    pending, pending_names, stray = {}, Counter(), []
     state = {"implicit": None}
 
     def one(idx, row, log, stray=False):
@@ -454,6 +461,7 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
         kind = data["step_type"]
         media = step.pop("media", [])
         calls = step.pop("calls", [])
+        calls_from_log = step.pop("_calls_from_log", False)
         summary = step.pop("thinking_summary", "")
         thinking = step.pop("thinking", "")
         if "subagents" in step and not scope.all_work:  # One outside the scope mustn't hold the summary.
@@ -463,12 +471,17 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
             return
         if kind == 132:
             cid = step.pop("call_id") or state["implicit"]
-            if cid not in pending or (step.get("name") and step["name"] != pending[cid]):
+            name = step.get("name")
+            if cid in pending and (not name or name == pending[cid]):
+                step["name"] = pending.pop(cid)
+            elif name and pending_names[name] > 0:
+                pending_names[name] -= 1
+                if not pending_names[name]:
+                    del pending_names[name]
+            else:
                 counts["unverified_result"] += 1
                 if not scope.all_work:
                     return
-            else:
-                step["name"] = pending.pop(cid)
             if cid:
                 data["call_id"] = cid
             if step["output"].lstrip().startswith(("{", "[")):
@@ -514,9 +527,13 @@ def conversation(db, brain, scope, allowed, counts, untrusted_parent):
         for record in list(events(sid, idx, data, step, calls, summary, thinking, media)):
             if record.kind == "tool_call" and not stray:
                 cid = record.data["call_id"]
-                pending[cid] = record.data["payload"]["name"]
+                name = record.data["payload"]["name"]
+                if calls_from_log and cid == f"step{idx}-{record.ordinal}":
+                    pending_names[name] += 1
+                else:
+                    pending[cid] = name
                 # Log renderings can omit IDs. Never guess between parallel calls.
-                if len(calls) == 1 and len(pending) == 1:
+                if len(calls) == 1 and len(pending) == 1 and not pending_names:
                     state["implicit"] = cid
             yield record
         yield from attachments(brain, idx, media, scope, allowed, counts)
@@ -569,13 +586,13 @@ def artifacts(brain, scope, allowed, counts):
                     continue
                 if scope.all_work:
                     yield from side_files(brain, area, scope, allowed, counts)
-                elif area.name not in ("steps", "subagents"):
+                elif area.name not in ("steps", "subagents", "messages", "tasks"):
                     counts["unsupported_sidecar"] += 1
             continue
         if not re.fullmatch(r"[^.].*\.md(?:\.resolved(?:\.\d+)?|\.metadata\.json)?", path.name):
             if scope.all_work and path.is_file():
                 yield from side_files(brain, path, scope, allowed, counts)
-            elif path.name not in (".user_uploaded", ".tempmediaStorage") and path.suffix.lower() not in MEDIA:
+            elif path.name not in (".user_uploaded", ".tempmediaStorage", "scratch") and path.suffix.lower() not in MEDIA:
                 counts["unsupported_sidecar"] += 1
             continue
         try:
