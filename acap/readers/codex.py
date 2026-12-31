@@ -103,6 +103,8 @@ def rollouts(home, counts):
             counts["unsafe_file"] += 1
             continue
         for path in store_files(folder, counts):
+            if path.name == ".DS_Store":
+                continue
             if not path.name.startswith("rollout-") or not path.name.endswith((".jsonl", ".jsonl.zst")):
                 counts["unsupported_rollout"] += 1
                 continue
@@ -320,9 +322,16 @@ def projects(db, scope, allowed, counts):
         roots[root["project_id"]].append(root)
     for info in rows(db, "projects", "id name metadata position created_at_ms updated_at_ms"):
         group = roots[info["id"]]
-        if not scope.all_work and (not group or not all(scope.allows(r.get("path")) for r in group)):
-            counts["unknown_project"] += 1
-            continue
+        if not scope.all_work:
+            if not group or any(not isinstance(r.get("path"), str) or not r["path"] for r in group):
+                counts["unknown_project"] += 1
+                continue
+            allowed_roots = [scope.allows(r["path"]) for r in group]
+            if not any(allowed_roots):
+                continue
+            if not all(allowed_roots):
+                counts["unknown_project"] += 1
+                continue
         info["roots"] = sorted(group, key=lambda r: r.get("position", r["path"]))
         try:
             if info.get("metadata"):

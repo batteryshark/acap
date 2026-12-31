@@ -297,3 +297,34 @@ class Antigravity(unittest.TestCase):
         raw = (self.store / "archive.sqlite").read_bytes()
         self.assertIn(b"kept", raw)
         self.assertNotIn(b"FORBIDDEN", raw)
+
+    def test_stripped_planner_step_backfills_calls_crlf_and_known_sidecars(self):
+        (self.app / "conversations").mkdir(parents=True)
+        # Compacted DB planner step retains only response_id (20.15); tool_calls live in transcript.
+        conversation(self.app, WORKER, self.work, [
+            (15, pb((1, 15), (20, pb((15, "resp_id_0123456789abcde"))))),
+            (132, pb((1, 132), (5, pb((4, pb((1, "call_999"), (2, "run_command"))))),
+                     (140, pb((2, pb((1, "line1\r\nline2"))))))),
+            (132, pb((1, 132), (5, pb((4, pb((1, "call_rogue"), (2, "edit_file"))))),
+                     (140, pb((2, pb((1, "FORBIDDEN"))))))),
+        ])
+        brain = self.app / "brain" / WORKER
+        logs = brain / ".system_generated/logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript_full.jsonl").write_text(
+            json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "echo hi"}}]}) + "\n"
+            + json.dumps({"step_index": 1, "type": "GENERIC", "content": "line1\nline2"}) + "\n"
+        )
+        for folder in (brain / "scratch", brain / ".system_generated/messages", brain / ".system_generated/tasks"):
+            folder.mkdir(parents=True)
+            (folder / "note.txt").write_text("temp")
+        counts = self.capture()["counts"]
+        self.assertEqual(counts, {"sessions": 1, "unverified_result": 1})
+        with closing(sqlite3.connect(self.store / "archive.sqlite")) as db:
+            kinds = [r[0] for r in db.execute("SELECT kind FROM latest WHERE kind LIKE 'tool_%' ORDER BY kind")]
+            self.assertEqual(kinds, ["tool_call", "tool_result"])
+            raw = (self.store / "archive.sqlite").read_bytes()
+            self.assertIn(b"echo hi", raw)
+            self.assertIn(b"line1", raw)
+            self.assertNotIn(b"FORBIDDEN", raw)
