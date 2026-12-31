@@ -71,10 +71,22 @@ changed path requires the original store or a separate archive.
 OpenCode alone. Compressed JSONL uses Python 3.14's `compression.zstd`
 or the `zstd` executable on earlier Python versions.
 
-On macOS, even a broader configured root cannot admit work outside
-`~/Projects`, symlinked work paths, `_planner` or iCloud locations.
-Use `exclude` for additional paths. See [local access](SECURITY.md#local-access)
-for directory and file permissions.
+On macOS, `~/Library`, symlinked work paths, `_planner` and iCloud locations
+are always excluded. Use `exclude` for additional paths. See
+[local access](SECURITY.md#local-access) for directory and file permissions.
+
+To capture selected paths into separate local-only archives without mixing them
+into the main archive, add one or more `[isolated.<name>]` sections with an
+explicit `archive`, non-empty `roots`, and optional `exclude`. Isolated roots
+must be disjoint across targets and each target must use its own archive
+directory. Isolated roots are automatically excluded from the main archive, and
+each isolated target inherits top-level exclusions (carving out only its own
+roots from an excluded parent folder, while keeping siblings excluded) plus
+every other isolated target's roots. `capture` and `run` scan the main archive
+followed by each isolated target (tagging isolated receipts with `"isolated"`
+and propagating exit 3 on gaps); pass `--isolated <name>` to `capture`, `run`,
+`status` or `snapshot` to target one isolated archive directly. `sync` only
+sends the main `archive`.
 
 `bin/acap --config work.toml capture` uses alternate settings. Each source
 has its own receipt. An unavailable source does not prevent the other

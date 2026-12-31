@@ -5,13 +5,17 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import time
 import tomllib
 
 from . import __version__, archive, check, readers
-from .scope import Scope
+from .scope import Scope, _mac_fold
+
+
+_TARGET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 
 
 def command_line():
@@ -23,7 +27,7 @@ def command_line():
     parser.add_argument("--config", type=Path, default=Path.home() / ".config/acap/config.toml",
                         help="settings file (default: ~/.config/acap/config.toml)")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser(
+    cap = commands.add_parser(
         "capture", help="save new and revised records once",
         description="Save eligible sessions from the configured stores. Exit 3 means the scan "
                     "finished with gaps; check counts in the JSON receipt. With all_work = true a "
@@ -33,25 +37,38 @@ def command_line():
   archive = "~/.local/share/acap"
   roots = ["~/Projects/widget"]
   exclude = ["~/Projects/widget/private"]
+
+  [isolated.experiment]
+  archive = "~/.local/share/acap-isolated/experiment"
+  roots = ["~/_untracked/experiment"]
+
   [sources]
   claude-cli = "~/.claude/projects"
 
 The first capture writes history. Exclusions do not erase previous saves.
 Both lists include subdirectories. Omit roots and set a nonempty exclude
 list to capture all other eligible locations in the configured stores.
-On a dedicated Linux account, all_work = true replaces both lists and
-also admits cross-project tool paths and session references.
+[isolated.NAME] routes its roots into a separate local-only archive and
+automatically excludes them from the main archive.
+On a dedicated Linux account, all_work = true replaces roots, exclude and
+isolated, and also admits cross-project tool paths and session references.
 On macOS external_tools = true allows recorded tool paths outside the roots.
 claude-cli includes Desktop sessions in the same store.
 
 Available sources:
   """ + "\n  ".join(readers.BY_SOURCE) + "\n\nExample: acap --config work.toml capture")
+    cap.add_argument("--isolated", metavar="NAME",
+                     help="capture only one configured [isolated.NAME] target")
     run = commands.add_parser("run", help="capture now and daily in the foreground",
                               epilog="Example: acap run --every-hours 12", allow_abbrev=False)
     run.add_argument("--every-hours", type=int, default=24, metavar="N",
                      help="hours between captures (default: 24)")
-    commands.add_parser("status", help="show the last scan and coverage counts per source",
-                        epilog="Example: acap status")
+    run.add_argument("--isolated", metavar="NAME",
+                     help="capture only one configured [isolated.NAME] target")
+    st = commands.add_parser("status", help="show the last scan and coverage counts per source",
+                             epilog="Example: acap status")
+    st.add_argument("--isolated", metavar="NAME",
+                    help="show status for one configured [isolated.NAME] target")
     compare = commands.add_parser(
         "check", help="compare the archive with what each source holds",
         description="Count the records in each source and look for them in the archive. Prints one line per "
@@ -62,6 +79,8 @@ Available sources:
     compare.add_argument("--known", action="store_true", help="also list what is left out on purpose, and why")
     snap = commands.add_parser("snapshot", help="save a verified, standalone SQLite copy",
                                epilog="Example: acap snapshot ~/backups/acap-today")
+    snap.add_argument("--isolated", metavar="NAME",
+                      help="snapshot one configured [isolated.NAME] target")
     snap.add_argument("directory", type=Path, help="fresh private destination")
     commands.add_parser(
         "sync", help="copy saved changes to the receiver (one way)",
@@ -124,7 +143,57 @@ def sources(config):
     return paths
 
 
-def scan(db, name, path, scope):
+def _path_forms(path):
+    forms = {path}
+    try:
+        forms.add(path.resolve())
+    except (OSError, RuntimeError):
+        pass
+    if sys.platform == "darwin":
+        return {Path(_mac_fold(str(p))) for p in forms}
+    return forms
+
+
+def isolated_targets(config, main_archive):
+    if "isolated" not in config:
+        return {}
+    raw = config["isolated"]
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("set [isolated.NAME] with archive and roots")
+    seen_archives = _path_forms(main_archive)
+    seen_roots = []
+    targets = {}
+    for name, entry in raw.items():
+        if not isinstance(name, str) or not _TARGET_NAME.fullmatch(name):
+            raise ValueError("set [isolated.NAME] with an alphanumeric target name")
+        if (not isinstance(entry, dict) or entry.keys() - {"archive", "roots", "exclude"}
+                or not {"archive", "roots"} <= entry.keys()):
+            raise ValueError(f"isolated.{name}: set archive, roots and optional exclude")
+        target_archive = location(entry["archive"])
+        if ".." in target_archive.parts:
+            raise ValueError(f"isolated.{name}: archive must not contain '..'")
+        roots = entry["roots"]
+        exclude = entry.get("exclude", [])
+        if not isinstance(roots, list) or not roots or not isinstance(exclude, list):
+            raise ValueError(f"isolated.{name}: roots must be a nonempty array and exclude an array")
+        root_paths = [location(p) for p in roots]
+        exclude_paths = [location(p) for p in exclude]
+        if any(".." in p.parts for p in (*root_paths, *exclude_paths)):
+            raise ValueError("use absolute work directories without '..'")
+        archive_forms = _path_forms(target_archive)
+        if seen_archives & archive_forms:
+            raise ValueError("each archive and isolated target must use its own archive directory")
+        seen_archives.update(archive_forms)
+        root_forms = set().union(*(_path_forms(p) for p in root_paths))
+        for other_forms in seen_roots:
+            if any(a.is_relative_to(b) or b.is_relative_to(a) for a in root_forms for b in other_forms):
+                raise ValueError("isolated targets must have disjoint roots")
+        seen_roots.append(root_forms)
+        targets[name] = {"archive": target_archive, "roots": root_paths, "exclude": exclude_paths}
+    return targets
+
+
+def scan(db, name, path, scope, *, isolated=None):
     counts = Counter()
     prior = {r[0] for r in db.execute(
         "SELECT DISTINCT session_id FROM revisions WHERE source=? AND kind='session'", (name,)
@@ -135,9 +204,13 @@ def scan(db, name, path, scope):
     # "new: ..." names a record that is also counted as unreadable or unknown_field.
     gaps = sum(n for key, n in counts.items()
                if key not in {"sessions", "excluded_sessions"} and not key.startswith("new: "))
-    print(json.dumps({"source": name, **result, "gaps": gaps}), flush=True)
+    receipt = {"source": name, **result, "gaps": gaps}
+    if isolated is not None:
+        receipt = {"isolated": isolated, **receipt}
+    print(json.dumps(receipt), flush=True)
     if gaps and not scope.all_work:  # There, acap check decides.
-        print(f"acap: {name} saved with gaps; see counts for held or unsupported records", file=sys.stderr)
+        label = f"{isolated}: {name}" if isolated is not None else name
+        print(f"acap: {label} saved with gaps; see counts for held or unsupported records", file=sys.stderr)
         return 3
     return 0
 
@@ -152,45 +225,77 @@ def run(args):
     if args.action in ("sync", "receive"):
         from .integrations import deliver
         return deliver(args.action, config, location)
-    if config.keys() - {"archive", "source", "sources", "roots", "exclude", "sync", "all_work", "external_tools", "stub_media"} or "archive" not in config:
-        raise ValueError("use archive, roots, exclude or Linux all_work, [sources] and optional [sync]")
+    allowed_keys = {"archive", "source", "sources", "roots", "exclude", "isolated",
+                    "sync", "all_work", "external_tools", "stub_media"}
+    if config.keys() - allowed_keys or "archive" not in config:
+        raise ValueError("use archive, roots, exclude, optional [isolated.NAME] or Linux all_work, [sources] and optional [sync]")
     directory = location(config["archive"])
+    targets = isolated_targets(config, directory)
+    selected = getattr(args, "isolated", None)
+    if selected is not None and selected not in targets:
+        raise ValueError(f"unknown isolated target: {selected}")
     if args.action == "snapshot":
-        result = archive.snapshot(directory, args.directory.expanduser().absolute())
+        target_dir = targets[selected]["archive"] if selected is not None else directory
+        result = archive.snapshot(target_dir, args.directory.expanduser().absolute())
         print(json.dumps(result))
         return 0
     if args.action == "status":
-        print(json.dumps(archive.status(directory)))
+        target_dir = targets[selected]["archive"] if selected is not None else directory
+        print(json.dumps(archive.status(target_dir)))
         return 0
 
+    all_work = config.get("all_work", False)
+    external_tools = config.get("external_tools", False)
+    stub_media = config.get("stub_media", False)
+    if all_work and targets:
+        raise ValueError("choose all_work or isolated archives, not both")
     roots = config.get("roots")
     exclude = config.get("exclude", [])
     if not isinstance(exclude, list) or (roots is not None and not isinstance(roots, list)):
         raise ValueError("roots and exclude must be arrays of work directories")
-    scope = Scope(None if roots is None else [location(p) for p in roots],
-                  [location(p) for p in exclude],
-                  all_work=config.get("all_work", False),
-                  external_tools=config.get("external_tools", False),
-                  stub_media=config.get("stub_media", False))
+    if not all_work and roots is None and not exclude:
+        raise ValueError("set roots or provide a nonempty exclude list")
+    base_roots = None if roots is None else [location(p) for p in roots]
+    base_exclude = [location(p) for p in exclude]
+    all_isolated_roots = [r for target in targets.values() for r in target["roots"]]
+    scope = Scope(base_roots,
+                  [*base_exclude, *all_isolated_roots],
+                  all_work=all_work,
+                  external_tools=external_tools,
+                  stub_media=stub_media)
+    isolated_scopes = {}
+    for name in sorted(targets):
+        other_roots = [r for other, info in targets.items() if other != name for r in info["roots"]]
+        isolated_scopes[name] = Scope(targets[name]["roots"],
+                                      [*targets[name]["exclude"], *other_roots],
+                                      external_tools=external_tools,
+                                      stub_media=stub_media,
+                                      inherited_exclude=base_exclude)
     paths = sources(config)
     if args.action == "check":
         if not scope.all_work:
             raise ValueError("check needs all_work = true; under roots or exclude, records are missing on purpose")
         return check.run(directory, paths, args.known)
+    jobs = [(selected, targets[selected]["archive"], isolated_scopes[selected])] if selected is not None else [
+        (None, directory, scope),
+        *((name, targets[name]["archive"], isolated_scopes[name]) for name in sorted(targets)),
+    ]
     results = []
-    with archive.writer(directory) as db:
-        for name, path in paths.items():
-            try:
-                results.append(scan(db, name, path, scope))
-            except archive.SourceChanged as exc:
-                print(f"acap: {name}: {exc}", file=sys.stderr)
-                results.append(1)
-            except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, sqlite3.Error) as exc:
-                # An adapter error can contain raw source material. Report only its class.
-                error = getattr(exc, "sqlite_errorname", type(exc).__name__)
-                print(f"acap: {name}: {error}; check source, archive and free space, then retry",
-                      file=sys.stderr)
-                results.append(1)
+    for isolated_name, target_dir, target_scope in jobs:
+        with archive.writer(target_dir) as db:
+            for name, path in paths.items():
+                label = f"{isolated_name}: {name}" if isolated_name is not None else name
+                try:
+                    results.append(scan(db, name, path, target_scope, isolated=isolated_name))
+                except archive.SourceChanged as exc:
+                    print(f"acap: {label}: {exc}", file=sys.stderr)
+                    results.append(1)
+                except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, sqlite3.Error) as exc:
+                    # An adapter error can contain raw source material. Report only its class.
+                    error = getattr(exc, "sqlite_errorname", type(exc).__name__)
+                    print(f"acap: {label}: {error}; check source, archive and free space, then retry",
+                          file=sys.stderr)
+                    results.append(1)
     return 1 if 1 in results else max(results)
 
 

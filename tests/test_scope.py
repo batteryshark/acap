@@ -177,6 +177,69 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(real_secret=real_secret):
                 self.assertEqual(hold(real_secret, scope, {}), "credential")
 
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_inherited_exclude_carves_out_only_the_isolated_root(self):
+        untracked = self.home / "_untracked"
+        target = untracked / "haunted-vr-alt"
+        secret = target / "secret"
+        other = untracked / "other"
+        for folder in (target, secret, other):
+            folder.mkdir(parents=True)
+        with patch("sys.platform", "darwin"):
+            scope = Scope(
+                [target],
+                [secret],
+                external_tools=True,
+                inherited_exclude=[untracked, self.home / "Documents"],
+            )
+        # Session admission and tool operands inside the carved-out root work.
+        self.assertTrue(scope.allows(str(target)))
+        self.assertTrue(scope.allows(str(target / "src/main.cpp")))
+        self.assertTrue(scope.tools.allows(str(self.projects / "other")))
+        self.assertIsNone(hold(f"read '{target}/AGENTS.md'", scope, {}))
+        self.assertIsNone(hold("read ~/_untracked/haunted-vr-alt/AGENTS.md", scope, {}))
+        self.assertIsNone(hold("read ~/_untracked-tools/file", scope, {}))
+        # Siblings, prefix lookalikes, the bare parent, explicit sub-exclusions and
+        # other inherited exclusions stay denied for both operands and text.
+        for denied in (
+            untracked,
+            other,
+            other / "notes.txt",
+            untracked / "haunted-vr-alt-2/file",
+            secret / "key",
+            self.home / "Documents/tax.pdf",
+        ):
+            with self.subTest(denied=denied):
+                self.assertFalse(scope.allows(str(denied)))
+                self.assertFalse(scope.tools.allows(str(denied)))
+                self.assertEqual(hold(f"cat '{denied}'", scope, {}), "location")
+        for text in (
+            "ls ~/_untracked",
+            "cat ~/_untracked/other/file",
+            "cat ~/_untracked/haunted-vr-alt-2/file",
+            "cat ~/Documents/tax.pdf",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(hold(text, scope, {}), "location")
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_inherited_exclude_exact_match_and_linux_symlink_escape(self):
+        untracked = self.home / "_untracked"
+        target = untracked / "game"
+        sibling = untracked / "sibling"
+        target.mkdir(parents=True)
+        sibling.mkdir()
+        (target / "escape").symlink_to(sibling)
+        with patch("sys.platform", "linux"):
+            exact = Scope([target], [], inherited_exclude=[target, self.home / "Documents"])
+            ancestor = Scope([target], [], inherited_exclude=[untracked])
+        self.assertTrue(exact.allows(str(target / "file")))
+        self.assertIsNone(hold(f"read {target}/file", exact, {}))
+        self.assertFalse(exact.allows(str(self.home / "Documents/a")))
+        self.assertTrue(ancestor.allows(str(target / "file")))
+        self.assertFalse(ancestor.allows(str(target / "escape/secret")))
+        self.assertFalse(ancestor.allows(str(sibling / "secret")))
+
     @unittest.skipUnless(os.name == "nt", "Windows drive paths")
     def test_windows_locations(self):
         deny = self.projects / "Private"
